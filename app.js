@@ -5,8 +5,8 @@
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
   'use strict';
 
-  const VERSION = '15.9.6';
-  const BUILD = 51960;
+  const VERSION = '15.9.7';
+  const BUILD = 51970;
   const SCHEMA = 10400;
   const PRIMARY_STORAGE_KEY = 'arc_v10400_web';
   const MIRROR_STORAGE_KEY = 'arc_v10400_mirror';
@@ -347,7 +347,7 @@ const diagnostics=[];
 function recordDiagnostic(source,error){const message=error?.stack||error?.message||String(error);diagnostics.unshift({time:new Date().toLocaleString(),source,message});if(diagnostics.length>20)diagnostics.length=20;console.error(source,error);renderDiagnostics();}
 function renderDiagnostics(){const box=$('diagnosticsContent');if(!box)return;box.innerHTML=diagnostics.length?diagnostics.map(x=>`<div class="diagnosticItem"><b>${esc(x.time)} · ${esc(x.source)}</b><pre>${esc(x.message)}</pre></div>`).join(''):'<p class="muted">No JavaScript errors have been recorded in this session.</p>';}
 window.addEventListener('error',e=>recordDiagnostic('Window error',e.error||e.message));window.addEventListener('unhandledrejection',e=>recordDiagnostic('Unhandled promise rejection',e.reason));
-const PLAN_ENGINE_VERSION=11;
+const PLAN_ENGINE_VERSION=12;
 const FIVE_DAY_TEMPLATE=[['Monday',false,'Easy'],['Tuesday',true,'Intervals'],['Wednesday',true,'Easy'],['Thursday',true,'Tempo'],['Friday',false,'Easy'],['Saturday',true,'Easy'],['Sunday',true,'Long run']];
 const RACE_PROFILES=[
  {key:'5k',label:'5K',maxDistance:7.5,currentWeekly:18,peakLong:12,maxWeekly:32,growth:.07,taperDays:7,days:[['Monday',false,'Easy'],['Tuesday',true,'Intervals'],['Wednesday',true,'Easy'],['Thursday',false,'Easy'],['Friday',false,'Easy'],['Saturday',true,'Tempo'],['Sunday',true,'Long run']]},
@@ -398,7 +398,7 @@ function trainingInjuryContext(asOf=iso(today())){
 }
 function capacityReviewStamp(){
  const now=iso(today()),from=iso(addCalendarDays(today(),-28));
- return JSON.stringify([now,state.activeInjuryPlanId,(state.injuries||[]).map(i=>[i.id,i.trainingStatus,i.trainingStatusUpdatedAt,i.rehabArchivedAt,(i.checkIns||[]).map(c=>[c.date,c.pain,c.nextDayWorse,c.alteredGait])]),(state.runs||[]).filter(r=>r.date>=from&&r.date<=now).map(r=>[r.id,r.date,r.distanceKm,r.durationSec,r.pain,r.rpe,r.source]).sort((a,b)=>String(a[0]).localeCompare(String(b[0])))]);
+ return JSON.stringify([now,state.setup.currentWeekly,state.setup.currentLongest,state.setup.capacityDeclaredOn||state.setup.planStart,state.activeInjuryPlanId,(state.injuries||[]).map(i=>[i.id,i.trainingStatus,i.trainingStatusUpdatedAt,i.rehabArchivedAt,(i.checkIns||[]).map(c=>[c.date,c.pain,c.nextDayWorse,c.alteredGait])]),(state.runs||[]).filter(r=>r.date>=from&&r.date<=now).map(r=>[r.id,r.date,r.distanceKm,r.durationSec,r.pain,r.rpe,r.source]).sort((a,b)=>String(a[0]).localeCompare(String(b[0])))]);
 }
 function capacityReviewDue(){return state.setup.adaptive!==false&&state.capacityReviewStamp!==capacityReviewStamp()}
 function startingCapacityProfile(asOf=state.setup.planStart,includeCurrentDay=false){
@@ -415,11 +415,24 @@ function startingCapacityProfile(asOf=state.setup.planStart,includeCurrentDay=fa
  const observedWeekly=Math.max(observedLongest,observedFourWeekKm/4,sum(recent14.map(r=>Number(r.distanceKm)||0))/2,sum(recent7.map(r=>Number(r.distanceKm)||0)),sum(previous7.map(r=>Number(r.distanceKm)||0)));
  const recentEnough=recent14.length>0&&days>=3;
  const earnedGrowth=recentEnough&&!trainingInjuryContext(asOf).active&&recent14.every(r=>nullableNumber(r.pain)!==null&&Number(r.pain)<3&&Number(r.rpe||0)<8)?Math.min(.10,Math.max(0,Number(setup.growth)||0)):0;
- const weekly=Math.max(1,recentEnough?observedWeekly*(1+earnedGrowth):Number(setup.currentWeekly)||observedWeekly||1),longest=Math.max(1,recentEnough?observedLongest:Number(setup.currentLongest)||observedLongest||1),enabledDays=Math.max(1,state.days.filter(d=>d[1]).length);
+ // A current athlete declaration is an input, not a completed workout. Sparse
+ // imports cannot silently invalidate it. It expires after 28 days; then repeated
+ // current running can lower an old baseline as well as raise it.
+ const declaredOn=CORE.isIsoDate(setup.capacityDeclaredOn)?setup.capacityDeclaredOn:setup.planStart;
+ const declarationAge=CORE.isIsoDate(declaredOn)?(cutoff-dte(declaredOn))/DAY:Infinity;
+ const declarationCurrent=declarationAge>=0&&declarationAge<=28;
+ const capacityRestricted=trainingInjuryContext(asOf).active||recent7.some(r=>nullableNumber(r.pain)!==null&&Number(r.pain)>=3);
+ const useDeclarationFloor=declarationCurrent&&!capacityRestricted;
+ const declaredWeekly=Math.max(0,Number(setup.currentWeekly)||0),declaredLongest=Math.max(0,Number(setup.currentLongest)||0);
+ const evidenceWeekly=observedWeekly*(1+earnedGrowth);
+ const weekly=Math.max(1,recentEnough?(useDeclarationFloor?Math.max(declaredWeekly,evidenceWeekly):evidenceWeekly):declaredWeekly||observedWeekly||1);
+ const longest=Math.max(1,recentEnough?(useDeclarationFloor?Math.max(declaredLongest,observedLongest):observedLongest):declaredLongest||observedLongest||1);
+ const enabledDays=Math.max(1,state.days.filter(d=>d[1]).length);
+ const source=capacityRestricted&&recentEnough?'recent completed runs; current symptoms or rehabilitation take priority':declarationCurrent?(recentEnough?'current athlete inputs and recent completed runs':'current athlete inputs'):recentEnough?'recent completed runs':'declared current capacity; recent history insufficient';
  const qualityExposure=historical.filter(r=>isQualitySessionType(r.type)||['Marathon','Race'].includes(r.type)).length;
  const longRatio=longest/Math.max(1,Number(setup.peakLong)||profile.peakLong||longest),weeklyRatio=weekly/Math.max(1,Number(setup.maxWeekly)||profile.maxWeekly||weekly),readiness=Math.min(clamp(longRatio,0,1),clamp(weeklyRatio,0,1));
  // Session exposure and recovery govern quality; no calendar-based opening block.
- return{profileKey:profile.key,longest,weekly,enabledDays,qualityExposure,longRatio,weeklyRatio,readiness,rampWeeks:0,earnedGrowth,observedDays:days,source:recentEnough?'recent completed runs':'declared current capacity'};
+ return{profileKey:profile.key,longest,weekly,enabledDays,qualityExposure,longRatio,weeklyRatio,readiness,rampWeeks:0,earnedGrowth,observedDays:days,source,declaredOn,declarationCurrent,useDeclarationFloor,capacityRestricted};
 }
 function capacityEnvelopeForWeek(w,weeklyKm,longKm,startCapacity=startingCapacityProfile()){
  const avg=Math.max(1,Number(weeklyKm)||0)/Math.max(1,startCapacity.enabledDays),long=Math.max(1,Number(longKm)||startCapacity.longest);
@@ -2949,6 +2962,8 @@ function longRunPlanStatus(plan=state.plan){
  const planned=peakRow?Number(peakRow.distance):0;
  const completed=Math.max(0,...completedRuns().map(r=>Number(r.distanceKm)||0));
  const days=Math.max(1,state.days.filter(d=>d[1]).length),peakShare=longRunShareLimit(days,'Peak');
+ const anchor=state.setup.adaptive!==false?currentWeek():1,capacity=startingCapacityProfile(state.setup.adaptive!==false?iso(today()):state.setup.planStart,true);
+ const profile=raceProfile();
  const requiredWeekly=requested>0?Math.ceil(requested/peakShare*10-1e-8)/10:0;
  const totals=new Map();for(const p of plan||[])if(!['Rest','Race Day'].includes(p.type))totals.set(p.week,(totals.get(p.week)||0)+(Number(p.distance)||0));
  const plannedWeekly=Math.max(0,...totals.values()),hasPlan=(plan||[]).length>0,hasGap=hasPlan&&requested>planned+.11;
@@ -2956,8 +2971,7 @@ function longRunPlanStatus(plan=state.plan){
  if(hasGap){
   if(Number(state.setup.maxWeekly)+.11<requiredWeekly)reasons.push(`the ${Number(state.setup.maxWeekly).toFixed(1)} km weekly maximum`);
   else if(plannedWeekly+.11<requiredWeekly)reasons.push(`available weekly mileage and ${(Number(state.setup.growth)*100).toFixed(0)}% growth`);
-  const anchor=state.setup.adaptive!==false?currentWeek():1,capacity=startingCapacityProfile(state.setup.adaptive!==false?iso(today()):state.setup.planStart,true);
-  const projection=longRunProjection(Math.max(anchor,weeks()-Math.ceil(state.setup.taperDays/7)),anchor,capacity.longest);
+  const projection=longRunProjection(Math.max(anchor,weeks()-Math.ceil(state.setup.taperDays/7)),anchor,capacity.longest*Math.min(1,adaptiveFactor(anchor)));
   if(projection.distance+.11<requested)reasons.push('long-run progression and the time before taper');
   if((state.programPauses||[]).some(p=>!p.cancelledAt&&p.endDate>=iso(today())))reasons.push('programme pauses and return-to-running reductions');
   if(!reasons.length)reasons.push('session progression, recovery or protected workouts');
@@ -2965,7 +2979,7 @@ function longRunPlanStatus(plan=state.plan){
  const message=!hasPlan?'Build the plan to see whether the requested peak is scheduled.':hasGap?
   `Requested ${requested.toFixed(1)} km; planned peak ${planned.toFixed(1)} km. Limited by ${reasons.join('; ')}. Under this allocation, ${requested.toFixed(1)} km needs about ${requiredWeekly.toFixed(1)} km in its supporting week; the plan peaks at ${plannedWeekly.toFixed(1)} km/week. The requested target is a reference line, not a scheduled workout.`:
   `Requested ${requested.toFixed(1)} km; planned peak ${planned.toFixed(1)} km${peakRow?' in week '+peakRow.week:''}. Future distances remain projections and are reviewed against completed training.`;
- return{requested,planned,completed,hasPlan,hasGap,requiredWeekly,plannedWeekly,peakWeek:peakRow?.week||null,peakShare,reasons,message};
+ return{requested,planned,completed,hasPlan,hasGap,requiredWeekly,plannedWeekly,peakWeek:peakRow?.week||null,peakShare,reasons,message,profileKey:profile.key,profileLabel:profile.label,availableDays:days,startingWeekly:capacity.weekly,startingLongest:capacity.longest,capacitySource:capacity.source};
 }
 function longRunSummaryHtml(status=longRunPlanStatus()){
  return `<span class="chartSummaryLabel">Planned peak</span><strong>${status.planned.toFixed(1)} km</strong><span class="chartSummaryLabel">Requested ${status.requested.toFixed(1)} km</span><span class="chartSummaryLabel">Longest completed ${status.completed.toFixed(1)} km</span>`;
@@ -2976,7 +2990,7 @@ function longRunChartModel(){
  const series=hasPause?[{label:'Baseline long run',data:rows.map(x=>x.baseline),color:'#78909c',dashed:true,points:false},{label:'Pause-adapted long run',data:rows.map(x=>x.adapted),color:'#67a7ff',dashed:true,points:false}]:[{label:'Planned long run',data:rows.map(x=>x.adapted),color:'#67a7ff',dashed:true,points:false}];
  series.push({label:'Longest completed run',data:completed,color:'#79d69b'});
  if(status.requested>0)series.push({label:`Requested peak ${status.requested.toFixed(1)} km`,data:[status.requested],color:'#efc36a',dashed:true,points:false,horizontal:true});
- return{status,series,labels:Array.from({length:weeks()},(_,i)=>`W${i+1}`),bands,notice:status.message+(hasPause?' Pause weeks are gaps; the baseline is shown separately.':'')};
+ return{status,series,labels:Array.from({length:weeks()},(_,i)=>`W${i+1}`),bands,notice:`${status.profileLabel} · starting basis ${status.startingWeekly.toFixed(1)} km/week and ${status.startingLongest.toFixed(1)} km longest run. ${status.message}`+(hasPause?' Pause weeks are gaps; the baseline is shown separately.':'')};
 }
 function validatePlan(plan=state.plan){
  const issues=[],ids=new Set();
@@ -3177,11 +3191,11 @@ function bindProgrammePauseControls(){document.querySelectorAll('#plan [data-pau
 function longRunShareLimit(runDays,phaseName='Foundation',raceDistance=state.setup.raceDistance){
  const count=Math.max(1,Math.min(7,Number(runDays)||1));
  const standard={1:1,2:.55,3:.45,4:.38,5:.32,6:.29,7:.27};
- if(!['marathon','50k','75k','100k'].includes(raceProfile(raceDistance).key))return standard[count];
+ if(!['half','marathon','50k','75k','100k'].includes(raceProfile(raceDistance).key))return standard[count];
  const base={1:1,2:.60,3:.50,4:.42,5:.38,6:.34,7:.30};
  const endurance={1:1,2:.60,3:.52,4:.46,5:.42,6:.38,7:.34};
  const specific={1:1,2:.60,3:.55,4:.50,5:.45,6:.40,7:.36};
- return(['Specific','Peak'].includes(phaseName)?specific:phaseName==='Endurance'?endurance:base)[count];
+ return(['Specific','Peak'].includes(phaseName)?specific:['Endurance','Development'].includes(phaseName)?endurance:base)[count];
 }
 // Allocate the whole week together. These frequency-dependent shares are coaching
 // policies, not universal physiological thresholds. Never increase the weekly budget
@@ -3276,8 +3290,11 @@ function buildPlan(){
    base*=factor;
 
    const anchorWeek=state.setup.adaptive!==false&&w>=planningWeek?planningWeek:1;
-   const longProjection=longRunProjection(w,anchorWeek,startCapacity.longest);
-   let long=longProjection.distance*Math.min(1,factor);
+   // Recovery adjusts the current anchor. Do not multiply every future peak by
+   // today's reduction: future distance is conditional on successful progression.
+   const anchorLongest=startCapacity.longest*Math.min(1,adaptiveFactor(anchorWeek));
+   const longProjection=longRunProjection(w,anchorWeek,anchorLongest);
+   let long=longProjection.distance;
    if(w%4===0&&ph==='Build'&&w>anchorWeek+1&&w!==longProjection.peakWeek)long*=.85;
    if(ph==='Taper'){let left=total-w;long=Math.min(long,left===0?0:left===1?18:24)}
    long=(ph==='Taper'&&total===w)?0:Math.max(1,Math.round(long*10)/10);
@@ -6839,7 +6856,7 @@ function renderSettings(){
  const fieldHtml=d=>{let v=state.setup[d[0]];if(d[2]==='time')v=fmtTime(v);if(d[2]==='percent')v=Math.round(v*100);if(d[2]==='select'){const options=d[6]||[];return`<div class="field settingsField"><label>${d[1]}</label><div class="settingsInputWrap"><select data-setting="${d[0]}" data-type="select">${options.map(o=>`<option value="${o[0]}" ${(v||(d[0]==='shoeRotationPriority'?'purchase-spacing':'unknown'))===o[0]?'selected':''}>${o[1]}</option>`).join('')}</select></div><small class="muted">Used only by the Shoes equipment/purchase engine.</small></div>`}const type=d[2]==='date'?'date':d[2]==='number'||d[2]==='percent'?'number':'text';const bounds=d[3]!==undefined?`min="${d[3]}" max="${d[4]}" step="${d[3]<1?'.1':'1'}"`:'';return`<div class="field settingsField"><label>${d[1]}</label><div class="settingsInputWrap"><input data-setting="${d[0]}" data-type="${d[2]}" type="${type}" ${bounds} value="${esc(v)}">${d[5]?`<span>${d[5]}</span>`:''}</div></div>`};
  $('settingsGrid').innerHTML=autoFitnessSummaryHtml()+calibrationReviewCardHtml('settings')+groups.map(g=>`<section class="settingsGroup"><div class="settingsGroupHead"><small>${g.eyebrow}</small><h4>${g.title}</h4></div><div class="formGrid">${g.fields.map(fieldHtml).join('')}</div></section>`).join('');
  const peakStatus=longRunPlanStatus();
- $('settingsGrid').insertAdjacentHTML('beforeend',`<section class="settingsGroup"><div class="settingsGroupHead"><small>CURRENT SAVED PLAN</small><h4>Long-run target check</h4></div><p>${esc(peakStatus.message)}</p><p class="muted compact">The peak field is a requested goal. The generated plan also respects weekly mileage, progression, recovery and taper.</p></section>`);
+ $('settingsGrid').insertAdjacentHTML('beforeend',`<section class="settingsGroup"><div class="settingsGroupHead"><small>CURRENT SAVED PLAN</small><h4>Long-run target check</h4></div><p><b>${esc(peakStatus.profileLabel)} · ${peakStatus.availableDays} running days available</b></p><p>Starting basis: ${peakStatus.startingWeekly.toFixed(1)} km/week and ${peakStatus.startingLongest.toFixed(1)} km longest run, from ${esc(peakStatus.capacitySource)}.</p><p>${esc(peakStatus.message)}</p><p class="muted compact">The peak field is a requested goal. The generated plan also respects weekly mileage, progression, recovery and taper.</p></section>`);
  let raceDistanceInput=document.querySelector('[data-setting="raceDistance"]');
  const inputSetup=()=>{let x={...state.setup};document.querySelectorAll('[data-setting]').forEach(el=>{let v=el.value,t=el.dataset.type;if(t==='number')v=Number(v);if(t==='time')v=parseTime(v);if(t==='percent')v=Number(v)/100;x[el.dataset.setting]=v});return x};
  const showRecommendedDate=()=>{let r=recommendedRaceDate(inputSetup()),box=$('raceDateRecommendation');if(box)box.innerHTML=`<b>Model-recommended race date: ${fmtDate(r.date)}</b><p class="muted compact">${r.totalWeeks} weeks total: ${r.requiredBuildWeeks.toFixed(1)} estimated build weeks, ${r.taperWeeks.toFixed(1)} taper weeks and an ideal-scenario buffer.</p><button id="recommendRaceDate" type="button" class="secondary">Use this date</button>`;let btn=$('recommendRaceDate');if(btn)btn.onclick=()=>{let dateInput=document.querySelector('[data-setting="raceDate"]');if(dateInput)dateInput.value=r.date;toast(`Recommended race date applied: ${fmtDate(r.date)}.`)};return r};
@@ -13068,7 +13085,8 @@ function readSettingsDraft(){const candidate={...state.setup};document.querySele
 function applySettingsDraft(candidate,days){
  const baselineKeys=['planStart','raceDistance','targetTime','testDistance','testTime','currentWeekly','currentLongest','maxWeekly','peakLong'];
  const baselineChanged=baselineKeys.some(key=>String(candidate[key])!==String(state.setup[key]));
- const trainingKeys=['planStart','raceDate','raceName','raceDistance','targetTime','testDistance','testTime','currentWeekly','currentLongest','thresholdHr','criticalPower','bodyWeight','maxWeekly','growth','peakLong','taperDays'];
+ const capacityChanged=['currentWeekly','currentLongest'].some(key=>String(candidate[key])!==String(state.setup[key]));
+ const trainingKeys=['planStart','raceDate','raceName','raceDistance','targetTime','testDistance','testTime','currentWeekly','currentLongest','capacityDeclaredOn','thresholdHr','criticalPower','bodyWeight','maxWeekly','growth','peakLong','taperDays'];
  const trainingChanged=trainingKeys.some(key=>String(candidate[key])!==String(state.setup[key]))||JSON.stringify(days)!==JSON.stringify(state.days);
  const shoeContextChanged=String(candidate.footMechanics||'unknown')!==String(state.setup?.footMechanics||'unknown');
  // A shoe-context-only edit must not duplicate the full app state. Large FIT/CSV streams
@@ -13081,6 +13099,7 @@ function applySettingsDraft(candidate,days){
  }
  recordCalibrationSettingChanges(state.setup,candidate,{on:iso(today()),source:'Settings entry'});
  state.setup={...candidate,raceName:CORE.cleanText(candidate.raceName,100).trim()||'Goal race',footMechanics:candidate.footMechanics||'unknown'};
+ if(capacityChanged)state.setup.capacityDeclaredOn=iso(today());
  state.days=days;
  if(baselineChanged){state.programStartPrediction=initialProgrammePrediction(state.setup);state.predictionHistory=[];state.raceReadinessHistory=[]}
  if(trainingChanged){
@@ -13097,7 +13116,7 @@ function applySettingsDraft(candidate,days){
  save();closeDialog();renderAll();
  toast('Shoe context saved. Training plan unchanged; shoe recommendations were recalculated.');
 }
-$('saveSettings').onclick=()=>{const{candidate,days}=readSettingsDraft(),errors=refineTimeErrors([...CORE.validateSetup(candidate),...CORE.validateDays(days)],[{field:'targetTime',label:'Target time',value:document.querySelector('[data-setting="targetTime"]')?.value},{field:'testTime',label:'Recent test time',value:document.querySelector('[data-setting="testTime"]')?.value}]);if(errors.length){showFieldErrors(errors,{},$('settings'));return toast(CORE.firstErrorMessage(errors),true)}const setupLabels={planStart:'Plan start',raceDate:'Race date',raceName:'Race name',raceDistance:'Race distance',targetTime:'Target time',currentWeekly:'Current weekly distance',currentLongest:'Current longest run',testDistance:'Test distance',testTime:'Test time',thresholdHr:'Threshold HR',criticalPower:'Critical power',bodyWeight:'Body weight',footMechanics:'Foot mechanics / pronation',maxWeekly:'Maximum weekly distance',growth:'Weekly growth limit',peakLong:'Peak long run',taperDays:'Taper days'};const changes=Object.keys(setupLabels).filter(key=>String(candidate[key])!==String(state.setup[key])).map(key=>`<li><b>${esc(setupLabels[key])}</b>: ${esc(state.setup[key])} → ${esc(candidate[key])}</li>`);if(JSON.stringify(days)!==JSON.stringify(state.days))changes.push('<li><b>Training days</b>: availability or long-run day changed</li>');if(!changes.length)return toast('No settings changed.');const trainingKeys=['planStart','raceDate','raceName','raceDistance','targetTime','testDistance','testTime','currentWeekly','currentLongest','thresholdHr','criticalPower','bodyWeight','maxWeekly','growth','peakLong','taperDays'],trainingChanged=trainingKeys.some(key=>String(candidate[key])!==String(state.setup[key]))||JSON.stringify(days)!==JSON.stringify(state.days),title=trainingChanged?'Preview plan rebuild':'Preview shoe-context update',message=trainingChanged?'These changes will rebuild future workouts. Completed history is preserved.':'This changes only the Shoes recommendation/planning context. Your marathon training plan will not be rebuilt.',action=trainingChanged?'Apply and rebuild':'Save shoe context';showDialog(`<h2>${title}</h2><p>${message}</p><ul class="changePreview">${changes.join('')}</ul><div class="buttonRow"><button id="confirmSettings" class="primary" type="button">${action}</button><button id="cancelSettings" class="secondary" type="button">Cancel</button></div>`,title);$('confirmSettings').onclick=()=>applySettingsDraft(candidate,days);$('cancelSettings').onclick=closeDialog};
+$('saveSettings').onclick=()=>{const{candidate,days}=readSettingsDraft(),errors=refineTimeErrors([...CORE.validateSetup(candidate),...CORE.validateDays(days)],[{field:'targetTime',label:'Target time',value:document.querySelector('[data-setting="targetTime"]')?.value},{field:'testTime',label:'Recent test time',value:document.querySelector('[data-setting="testTime"]')?.value}]);if(errors.length){showFieldErrors(errors,{},$('settings'));return toast(CORE.firstErrorMessage(errors),true)}const setupLabels={planStart:'Plan start',raceDate:'Race date',raceName:'Race name',raceDistance:'Race distance',targetTime:'Target time',currentWeekly:'Current weekly distance',currentLongest:'Current longest run',testDistance:'Test distance',testTime:'Test time',thresholdHr:'Threshold HR',criticalPower:'Critical power',bodyWeight:'Body weight',footMechanics:'Foot mechanics / pronation',maxWeekly:'Maximum weekly distance',growth:'Weekly growth limit',peakLong:'Peak long run',taperDays:'Taper days'};const changes=Object.keys(setupLabels).filter(key=>String(candidate[key])!==String(state.setup[key])).map(key=>`<li><b>${esc(setupLabels[key])}</b>: ${esc(state.setup[key])} → ${esc(candidate[key])}</li>`);if(JSON.stringify(days)!==JSON.stringify(state.days))changes.push('<li><b>Training days</b>: availability or long-run day changed</li>');if(!changes.length){const declaredOn=state.setup.capacityDeclaredOn||state.setup.planStart,age=CORE.isIsoDate(declaredOn)?calendarDayNumber(today())-calendarDayNumber(declaredOn):Infinity;if(age>28||age<0){candidate.capacityDeclaredOn=iso(today());changes.push(`<li><b>Current training capacity</b>: confirm ${Number(candidate.currentWeekly).toFixed(1)} km/week and ${Number(candidate.currentLongest).toFixed(1)} km longest run as current today.</li>`)}else return toast('No settings changed.')}const trainingKeys=['planStart','raceDate','raceName','raceDistance','targetTime','testDistance','testTime','currentWeekly','currentLongest','capacityDeclaredOn','thresholdHr','criticalPower','bodyWeight','maxWeekly','growth','peakLong','taperDays'],trainingChanged=trainingKeys.some(key=>String(candidate[key])!==String(state.setup[key]))||JSON.stringify(days)!==JSON.stringify(state.days),title=trainingChanged?'Preview plan rebuild':'Preview shoe-context update',message=trainingChanged?'These changes will rebuild future workouts. Completed history is preserved.':'This changes only the Shoes recommendation/planning context. Your marathon training plan will not be rebuilt.',action=trainingChanged?'Apply and rebuild':'Save shoe context';showDialog(`<h2>${title}</h2><p>${message}</p><ul class="changePreview">${changes.join('')}</ul><div class="buttonRow"><button id="confirmSettings" class="primary" type="button">${action}</button><button id="cancelSettings" class="secondary" type="button">Cancel</button></div>`,title);$('confirmSettings').onclick=()=>applySettingsDraft(candidate,days);$('cancelSettings').onclick=closeDialog};
 $('undoSettingsBtn').onclick=()=>{try{const prior=JSON.parse(localStorage.getItem(UNDO_KEY)||'null');if(!prior)throw Error('No plan rebuild is available to undo.');const restored=normaliseState(prior),check=CORE.validateBackup(restored,{today:iso(today())});if(!check.valid)throw Error(CORE.firstErrorMessage(check.errors));state=restored;withPlanLoader('Restoring running plan…',()=>{buildPlan();save();localStorage.removeItem(UNDO_KEY);renderAll();toast('The previous settings and plan have been restored.')})}catch(err){toast(err.message||'Undo failed.',true)}};
 function download(n,t,m){let a=document.createElement('a');a.href=URL.createObjectURL(new Blob([t],{type:m}));a.download=n;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)}
 $('planHealthBtn').onclick=()=>{renderPlanHealth();const ok=validatePlan(state.plan).valid;toast(ok?'Plan validation passed.':'Plan validation found issues.',!ok)};

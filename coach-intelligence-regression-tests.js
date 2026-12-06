@@ -204,9 +204,9 @@ test('no duplicate automatic fitness panel on Today, Settings retains it',()=>{
 test('coaching extension loaded before app, with coherent build ids',()=>{
  const html=fs.readFileSync(path.join(__dirname,'index.html'),'utf8');
  const man=JSON.parse(fs.readFileSync(path.join(__dirname,'manifest.webmanifest'),'utf8'));
- A.match(html,/<script src="coach-intelligence\.js\?v=51960"><\/script>.*<script src="app\.js\?v=51960&training=51960"><\/script>/s);
- A.match(html,/<link rel="stylesheet" href="coach-intelligence\.css\?v=51960">/);
- A.equal(man.version,'15.9.6');A.equal(man.build,51960);
+ A.match(html,/<script src="coach-intelligence\.js\?v=51970"><\/script>.*<script src="app\.js\?v=51970&training=51970"><\/script>/s);
+ A.match(html,/<link rel="stylesheet" href="coach-intelligence\.css\?v=51970">/);
+ A.equal(man.version,'15.9.7');A.equal(man.build,51970);
 });
 let seed=417;function rand(){seed=(Math.imul(seed,1664525)+1013904223)>>>0;return seed/4294967296}
 test('200 fault injections: malformed samples do not crash the interpreter',()=>{

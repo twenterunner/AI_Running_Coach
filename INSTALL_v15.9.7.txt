@@ -1,0 +1,19 @@
+AI RUNNING COACH v15.9.7 — BUILD 51970
+FLAT CHANGED-FILES UPLOAD
+
+1. Extract this ZIP; all files are at the root.
+2. Upload the extracted files directly into your existing repository root,
+   replacing matching files. Keep unchanged assets and files.
+3. Commit to your GitHub Pages branch and wait for deployment.
+4. Reopen/reload the app and confirm v15.9.7 / build 51970.
+5. Future eligible workouts automatically rebuild using plan engine 12.
+6. In Progress, check that the notice says Half marathon and shows the starting
+   basis actually used. For the reported current setup without overriding symptom
+   restrictions, the basis should be 25.0 km/week and 11.0 km longest run.
+7. Check the planned peak separately from the requested 26.0 km reference line.
+   The tested 19-week setup reaches an actual 26.0 km workout in week 17.
+
+Do not change the event to a full marathon. The fix supports the 21.1 km profile.
+Do not clear browser data: your running history is stored on the device.
+Downloading or uploading the ZIP itself does not install its extracted contents.
+See RELEASE_NOTES_v15.9.7.md for exact test settings, limits and verification.

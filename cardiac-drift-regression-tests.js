@@ -1,4 +1,4 @@
-/* Independent, deterministic regression tests for AI Running Coach v15.9.6.
+/* Independent, deterministic regression tests for AI Running Coach v15.9.7.
    Run from repository root AFTER applying the updater: node cardiac-drift-regression-tests.js */
 'use strict';
 const assert=require('node:assert/strict');
@@ -85,8 +85,8 @@ test('Raw FIT cardiac drift and saved import evidence are unchanged',()=>{
 });
 test('Deployment markers consistent and JavaScript parses',()=>{
  new vm.Script(app);
- assert(app.includes("const VERSION = '15.9.6'"));assert(app.includes('const BUILD = 51960'));
- assert(html.includes('v15.9.6 · build 51960'));assert(sw.includes('51960'));assert.equal(manifest.version,'15.9.6');assert.equal(manifest.build,51960);
+ assert(app.includes("const VERSION = '15.9.7'"));assert(app.includes('const BUILD = 51970'));
+ assert(html.includes('v15.9.7 · build 51970'));assert(sw.includes('51970'));assert.equal(manifest.version,'15.9.7');assert.equal(manifest.build,51970);
 });
 test('Live Progress card omits nonpositive results but retains date gaps',()=>{
  const begin=app.indexOf('function renderProgressChartsStandalone('),end=app.indexOf('/* === Shoes module:',begin);

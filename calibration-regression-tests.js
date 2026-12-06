@@ -338,6 +338,19 @@ test('Real Settings apply records old baselines and activity weight before repla
   assert.equal(JSON.parse(c.persistedText).calibration.records.some(record => record.kind === 'power' && record.value === 254), true);
 });
 
+test('changing current running capacity records its actual declaration date',()=>{
+ const c=fixture();c.applySettingsDraft(candidate(c,{currentWeekly:25,currentLongest:11}),c.state.days);
+ assert.equal(c.state.setup.capacityDeclaredOn,'2026-10-18');
+ assert.equal(JSON.parse(c.persistedText).setup.capacityDeclaredOn,'2026-10-18');
+});
+test('a confirmed unchanged capacity refresh rebuilds the plan without inventing runs',()=>{
+ const c=fixture({setup:{capacityDeclaredOn:'2026-08-01'}});c.applySettingsDraft(candidate(c,{capacityDeclaredOn:'2026-10-18'}),c.state.days);
+ assert.equal(c.state.setup.capacityDeclaredOn,'2026-10-18');assert.ok(c.events.some(e=>e[0]==='buildPlan'));assert.equal(c.state.runs.length,0);
+});
+test('a shoe-only edit does not refresh the running-capacity declaration',()=>{
+ const c=fixture({setup:{capacityDeclaredOn:'2026-08-01'}});c.applySettingsDraft(candidate(c,{footMechanics:'pronation'}),c.state.days);
+ assert.equal(c.state.setup.capacityDeclaredOn,'2026-08-01');
+});
 test('Real save persists calibration and weight snapshots in a valid backup that round-trips', () => {
   const c = fixture({runs: [realRun()]});
   c.applyCalibrationReview(candidate(c, {criticalPower: 254, bodyWeight: 80}), {
