@@ -5,8 +5,8 @@
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
   'use strict';
 
-  const VERSION = '15.8.6';
-  const BUILD = 51860;
+  const VERSION = '15.9.5';
+  const BUILD = 51950;
   const SCHEMA = 10400;
   const PRIMARY_STORAGE_KEY = 'arc_v10400_web';
   const MIRROR_STORAGE_KEY = 'arc_v10400_mirror';
@@ -347,7 +347,7 @@ const diagnostics=[];
 function recordDiagnostic(source,error){const message=error?.stack||error?.message||String(error);diagnostics.unshift({time:new Date().toLocaleString(),source,message});if(diagnostics.length>20)diagnostics.length=20;console.error(source,error);renderDiagnostics();}
 function renderDiagnostics(){const box=$('diagnosticsContent');if(!box)return;box.innerHTML=diagnostics.length?diagnostics.map(x=>`<div class="diagnosticItem"><b>${esc(x.time)} · ${esc(x.source)}</b><pre>${esc(x.message)}</pre></div>`).join(''):'<p class="muted">No JavaScript errors have been recorded in this session.</p>';}
 window.addEventListener('error',e=>recordDiagnostic('Window error',e.error||e.message));window.addEventListener('unhandledrejection',e=>recordDiagnostic('Unhandled promise rejection',e.reason));
-const PLAN_ENGINE_VERSION=7;
+const PLAN_ENGINE_VERSION=10;
 const FIVE_DAY_TEMPLATE=[['Monday',false,'Easy'],['Tuesday',true,'Intervals'],['Wednesday',true,'Easy'],['Thursday',true,'Tempo'],['Friday',false,'Easy'],['Saturday',true,'Easy'],['Sunday',true,'Long run']];
 const RACE_PROFILES=[
  {key:'5k',label:'5K',maxDistance:7.5,currentWeekly:18,peakLong:12,maxWeekly:32,growth:.07,taperDays:7,days:[['Monday',false,'Easy'],['Tuesday',true,'Intervals'],['Wednesday',true,'Easy'],['Thursday',false,'Easy'],['Friday',false,'Easy'],['Saturday',true,'Tempo'],['Sunday',true,'Long run']]},
@@ -383,29 +383,52 @@ function profileMatrixKey(profile=raceProfile()){return['50k','75k','100k'].incl
 const QUALITY_SESSION_TYPES=new Set(['Intervals','Tempo','Fitness assessment','Hills','Fartlek','Threshold','Threshold intervals','VO₂max intervals','Race-pace intervals','Marathon-specific','Half-marathon-specific']);
 const LONG_SESSION_TYPES=new Set(['Long run','Specific long run','Race rehearsal','Progression']);
 function isQualitySessionType(type){return QUALITY_SESSION_TYPES.has(type)}
-function startingCapacityProfile(){
- const setup=state.setup||{},profile=raceProfile(setup.raceDistance),start=CORE.isIsoDate(setup.planStart)?dte(setup.planStart):today(),lookback=new Date(start.getTime()-56*DAY),fourWeeks=new Date(start.getTime()-28*DAY);
- const historical=(state.runs||[]).filter(r=>CORE.isIsoDate(r.date)&&dte(r.date)>=lookback&&dte(r.date)<start&&Number(r.distanceKm)>0);
+function injuryTrainingCheckStamp(c){return c?JSON.stringify([c.date,c.pain??null,c.walkPain??null,c.runPain??null,c.nextDayWorse??null,c.alteredGait??null,c.newSwelling??null,c.runStatus??null]):''}
+function trainingInjuryContext(asOf=iso(today())){
+ const injury=(state.injuries||[]).find(i=>i.id===state.activeInjuryPlanId);
+ if(!injury||injury.rehabArchivedAt)return{injury:null,active:false,stale:false};
+ const checks=(injury.checkIns||[]).filter(c=>CORE.isIsoDate(c.date)&&c.date<=asOf).sort((a,b)=>a.date.localeCompare(b.date));
+ const latest=checks.at(-1),statusDate=String(injury.trainingStatusUpdatedAt||'').slice(0,10);
+ const resolved=injury.trainingStatus==='recovered'&&CORE.isIsoDate(statusDate)&&statusDate<=asOf&&(!latest||latest.date<statusDate||injuryTrainingCheckStamp(latest)===injury.trainingStatusCheckStamp);
+ if(resolved)return{injury,active:false,stale:false};
+ const dates=[injury.date,injury.rehabStartDate,latest?.date,statusDate].filter(d=>CORE.isIsoDate(d)&&d<=asOf).sort();
+ const last=dates.at(-1),age=last?(dte(asOf)-dte(last))/DAY:Infinity;
+ // An old record is unknown current status, not a perpetual return-to-run order.
+ return{injury,active:age<=21,stale:age>21,lastEvidence:last||null};
+}
+function capacityReviewStamp(){
+ const now=iso(today()),from=iso(addCalendarDays(today(),-28));
+ return JSON.stringify([now,state.activeInjuryPlanId,(state.injuries||[]).map(i=>[i.id,i.trainingStatus,i.trainingStatusUpdatedAt,i.rehabArchivedAt,(i.checkIns||[]).map(c=>[c.date,c.pain,c.nextDayWorse,c.alteredGait])]),(state.runs||[]).filter(r=>r.date>=from&&r.date<=now).map(r=>[r.id,r.date,r.distanceKm,r.durationSec,r.pain,r.rpe,r.source]).sort((a,b)=>String(a[0]).localeCompare(String(b[0])))]);
+}
+function capacityReviewDue(){return state.setup.adaptive!==false&&state.capacityReviewStamp!==capacityReviewStamp()}
+function startingCapacityProfile(asOf=state.setup.planStart,includeCurrentDay=false){
+ const setup=state.setup||{},profile=raceProfile(setup.raceDistance),cutoff=CORE.isIsoDate(asOf)?dte(asOf):today(),start=includeCurrentDay?addCalendarDays(cutoff,1):cutoff,lookback=new Date(start.getTime()-28*DAY),fourWeeks=lookback;
+ const evidenceThrough=iso(addCalendarDays(start,-1));
+ // Read the live rows: an import may trigger planning before save() refreshes caches.
+ const historical=(state.runs||[]).filter(r=>CORE.isCurrentEvidence(r,evidenceThrough)&&r.source!=='assessment'&&CORE.isIsoDate(r.date)&&dte(r.date)>=lookback&&dte(r.date)<start&&Number(r.distanceKm)>0);
  const observedLongest=historical.length?Math.max(...historical.map(r=>Number(r.distanceKm)||0)):0;
  const observedFourWeekKm=sum(historical.filter(r=>dte(r.date)>=fourWeeks).map(r=>Number(r.distanceKm)||0));
- const weekly=Math.max(1,Number(setup.currentWeekly)||0,observedFourWeekKm/4),longest=Math.max(1,Number(setup.currentLongest)||0,observedLongest),enabledDays=Math.max(1,state.days.filter(d=>d[1]).length);
+ const recent14=historical.filter(r=>dte(r.date)>=new Date(start.getTime()-14*DAY)),days=new Set(historical.map(r=>r.date)).size;
+ const recent7=historical.filter(r=>dte(r.date)>=new Date(start.getTime()-7*DAY));
+ const previous7=recent14.filter(r=>dte(r.date)<new Date(start.getTime()-7*DAY));
+ // Crossing into an unlogged week must not halve the last completed week's capacity.
+ const observedWeekly=Math.max(observedLongest,observedFourWeekKm/4,sum(recent14.map(r=>Number(r.distanceKm)||0))/2,sum(recent7.map(r=>Number(r.distanceKm)||0)),sum(previous7.map(r=>Number(r.distanceKm)||0)));
+ const recentEnough=recent14.length>0&&days>=3;
+ const earnedGrowth=recentEnough&&!trainingInjuryContext(asOf).active&&recent14.every(r=>nullableNumber(r.pain)!==null&&Number(r.pain)<3&&Number(r.rpe||0)<8)?Math.min(.10,Math.max(0,Number(setup.growth)||0)):0;
+ const weekly=Math.max(1,recentEnough?observedWeekly*(1+earnedGrowth):Number(setup.currentWeekly)||observedWeekly||1),longest=Math.max(1,recentEnough?observedLongest:Number(setup.currentLongest)||observedLongest||1),enabledDays=Math.max(1,state.days.filter(d=>d[1]).length);
  const qualityExposure=historical.filter(r=>isQualitySessionType(r.type)||['Marathon','Race'].includes(r.type)).length;
  const longRatio=longest/Math.max(1,Number(setup.peakLong)||profile.peakLong||longest),weeklyRatio=weekly/Math.max(1,Number(setup.maxWeekly)||profile.maxWeekly||weekly),readiness=Math.min(clamp(longRatio,0,1),clamp(weeklyRatio,0,1));
- let rampWeeks=readiness<.18?4:readiness<.32?3:readiness<.48?2:readiness<.62?1:0;
- if(qualityExposure>=2)rampWeeks=Math.max(0,rampWeeks-1);
- if(state.activeInjuryPlanId)rampWeeks=Math.max(rampWeeks,3);
- return{profileKey:profile.key,longest,weekly,enabledDays,qualityExposure,longRatio,weeklyRatio,readiness,rampWeeks};
+ // Session exposure and recovery govern quality; no calendar-based opening block.
+ return{profileKey:profile.key,longest,weekly,enabledDays,qualityExposure,longRatio,weeklyRatio,readiness,rampWeeks:0,earnedGrowth,observedDays:days,source:recentEnough?'recent completed runs':'declared current capacity'};
 }
 function capacityEnvelopeForWeek(w,weeklyKm,longKm,startCapacity=startingCapacityProfile()){
- const rampActive=startCapacity.rampWeeks>0&&w<=startCapacity.rampWeeks&&phase(w)!=='Taper',rampFraction=rampActive?(w-1)/Math.max(1,startCapacity.rampWeeks-1):1,avg=Math.max(1,Number(weeklyKm)||0)/Math.max(1,startCapacity.enabledDays),long=Math.max(1,Number(longKm)||startCapacity.longest);
- const minCap=v=>Math.max(1,Math.round(v*10)/10);
- const easyCap=rampActive?Math.min(long*.82,avg*1.18,startCapacity.longest*(.78+.12*rampFraction)):Math.min(long*.84,avg*1.38);
- const stridesCap=rampActive?Math.min(long*.85,avg*1.22,startCapacity.longest*(.80+.14*rampFraction)):Math.min(long*.86,avg*1.42);
- const qualityCap=rampActive?Math.min(long*.90,avg*1.32,startCapacity.longest*(.82+.23*rampFraction)):Math.min(long*.92,avg*1.60);
- const mediumCap=rampActive?Math.min(long*.82,avg*1.35,startCapacity.longest*(.84+.16*rampFraction)):Math.min(long*.82,avg*1.75);
- const recoveryCap=Math.min(long*.68,avg*1.10);
- return{rampActive,rampWeek:rampActive?w:0,rampWeeks:startCapacity.rampWeeks,weeklyKm:Number(weeklyKm)||0,longKm:long,avgKm:avg,
-  easyCap:minCap(easyCap),stridesCap:minCap(stridesCap),qualityCap:minCap(qualityCap),mediumCap:minCap(mediumCap),recoveryCap:minCap(recoveryCap),longCap:minCap(long),startLongest:startCapacity.longest,startWeekly:startCapacity.weekly};
+ const avg=Math.max(1,Number(weeklyKm)||0)/Math.max(1,startCapacity.enabledDays),long=Math.max(1,Number(longKm)||startCapacity.longest);
+ const minCap=v=>Math.max(1,Math.floor((v+1e-8)*10)/10);
+ return{rampActive:false,rampWeek:0,rampWeeks:0,weeklyKm:Number(weeklyKm)||0,longKm:long,avgKm:avg,
+  easyCap:minCap(Math.min(long*.90,avg*1.38)),stridesCap:minCap(Math.min(long*.90,avg*1.42)),
+  qualityCap:minCap(Math.min(long*.92,avg*1.60)),mediumCap:minCap(Math.min(long*.85,avg*1.75)),
+  recoveryCap:minCap(Math.min(long*.72,avg*1.10)),longCap:minCap(long),startLongest:startCapacity.longest,startWeekly:startCapacity.weekly,
+  qualityExposure:startCapacity.qualityExposure||0};
 }
 function sessionDistanceCeiling(type,envelope){
  if(type==='Rest'||type==='Race Day')return Infinity;
@@ -425,31 +448,25 @@ function structuralSessionCeiling(type,ph,envelope){
  return Infinity;
 }
 function capacityAwareSession(type,requestedKm,w,envelope){
- const originalType=type,profile=raceProfile(),ramp=envelope.rampActive;
- if(ramp&&LONG_SESSION_TYPES.has(type)&&type!=='Long run')type='Long run';
- if(ramp&&(type==='Medium-long'||type==='Steady aerobic'))type='Easy';
- if(ramp&&isQualitySessionType(type)){
-  if(w===1&&envelope.rampWeeks>=2)type='Easy + strides';
-  else if(w===2&&envelope.rampWeeks>=3)type=['marathon','50k','75k','100k','half'].includes(profile.key)?'Hills':'Fartlek';
- }
- if(ramp&&type==='Fitness assessment')type='Easy + strides';
+ const originalType=type;
+ // A short or currently restricted programme uses easy running until load supports quality.
+ const restricted=trainingInjuryContext().active||recoveryPainState().max>=3;
+ if((envelope.weeklyKm<20||restricted)&&(isQualitySessionType(type)||['Progression','Specific long run','Race rehearsal'].includes(type)))type=LONG_SESSION_TYPES.has(type)?'Long run':'Easy';
+ if(envelope.qualityExposure<2&&envelope.weeklyKm<35&&isQualitySessionType(type))type='Easy + strides';
  let ceiling=Math.min(sessionDistanceCeiling(type,envelope),structuralSessionCeiling(type,phase(w),envelope));
- if(isQualitySessionType(type)&&Number.isFinite(ceiling)&&ceiling<3.8){type=envelope.stridesCap>=3?'Easy + strides':'Easy';ceiling=Math.min(sessionDistanceCeiling(type,envelope),structuralSessionCeiling(type,phase(w),envelope));}
- if(type==='Easy + strides'&&Number.isFinite(ceiling)&&ceiling<2.5){type='Easy';ceiling=Math.min(sessionDistanceCeiling(type,envelope),structuralSessionCeiling(type,phase(w),envelope));}
+ if(isQualitySessionType(type)&&Math.min(ceiling,Number(requestedKm)||0)<3.8){type=envelope.stridesCap>=3?'Easy + strides':'Easy';ceiling=Math.min(sessionDistanceCeiling(type,envelope),structuralSessionCeiling(type,phase(w),envelope));}
+ if(type==='Easy + strides'&&Math.min(ceiling,Number(requestedKm)||0)<2.5){type='Easy';ceiling=Math.min(sessionDistanceCeiling(type,envelope),structuralSessionCeiling(type,phase(w),envelope));}
  let km=Math.max(1,Number(requestedKm)||0),limited=Number.isFinite(ceiling)&&km>ceiling+.05;
  if(limited)km=ceiling;
  // A maximal assessment needs the test itself plus at least 1.5 km of easy preparation/recovery.
  if(type==='Fitness assessment'){
   const required=5+1.5;
-  if(Number.isFinite(ceiling)&&ceiling<required-.05){type='Easy + strides';ceiling=Math.min(sessionDistanceCeiling(type,envelope),structuralSessionCeiling(type,phase(w),envelope));km=Math.min(km,ceiling);limited=true;}
+  if(Math.min(ceiling,km)<required-.05){type='Easy + strides';ceiling=Math.min(sessionDistanceCeiling(type,envelope),structuralSessionCeiling(type,phase(w),envelope));km=Math.min(km,ceiling);limited=true;}
  }
  km=Math.max(1,Math.round(km*10)/10);
- const typeChanged=type!==originalType,onRampWeek=ramp?w:0;
- let capacityReason='';
- if(typeChanged&&ramp)capacityReason=`Opening capacity on-ramp: ${originalType} was replaced by ${type} so the programme starts from a ${envelope.startLongest.toFixed(1)} km demonstrated longest-run baseline.`;
- else if(limited)capacityReason=`Capacity guard capped this session at ${km.toFixed(1)} km relative to the ${envelope.longKm.toFixed(1)} km long-run ceiling and current weekly load.`;
- else if(ramp)capacityReason=`Opening capacity on-ramp week ${w} of ${envelope.rampWeeks}; session size is constrained by the ${envelope.startLongest.toFixed(1)} km starting longest run.`;
- return{type,km,requestedKm:Number(requestedKm)||0,capacityCeiling:Number.isFinite(ceiling)?Math.round(ceiling*10)/10:null,capacityLimited:limited||typeChanged,typeChanged,originalType,onRampWeek,onRampWeeks:envelope.rampWeeks,capacityReason};
+ const typeChanged=type!==originalType;
+ const capacityReason=typeChanged?`${originalType} replaced by ${type} to match current training volume, quality exposure and recovery.`:limited?`Capacity guard capped this session at ${km.toFixed(1)} km relative to current weekly load and the longest-session ceiling.`:'';
+ return{type,km,requestedKm:Number(requestedKm)||0,capacityCeiling:Number.isFinite(ceiling)?Math.floor((ceiling+1e-8)*10)/10:null,capacityLimited:limited||typeChanged,typeChanged,originalType,onRampWeek:0,onRampWeeks:0,capacityReason};
 }
 function weekTypeAssignments(w,weekDates){const profile=raceProfile(),dp=detailedPhase(w),key=profileMatrixKey(profile),matrix=RACE_PHASE_MATRIX[key]||RACE_PHASE_MATRIX.marathon,types=matrix[dp]||matrix.Specific;const enabled=weekDates.filter(x=>x.cfg[1]&&x.date!==state.setup.raceDate),longCandidate=enabled.find(x=>x.cfg[2]==='Long run')||enabled.at(-1),nonLong=enabled.filter(x=>x!==longCandidate),assigned=new Map();nonLong.forEach((x,i)=>assigned.set(x.date,types[Math.min(i,3)]||'Easy'));if(longCandidate)assigned.set(longCandidate.date,types[4]||'Long run');if(assessmentWeeks().includes(w)&&nonLong.length&&dp!=='Taper')assigned.set(nonLong[0].date,'Fitness assessment');return assigned}
 function applyRaceProfileDays(profile){if(!profile?.days)return;state.days=profile.days.map(d=>[...d])}
@@ -520,6 +537,7 @@ function arcTrainingConfig(){
 }
 function arcTrainingReviewDue(){
  try{
+  if(capacityReviewDue())return true;
   if(!arcTrainingModules()||arcTrainingConfig().mode!=='active'||state.setup.adaptive===false)return false;
   const cutoff=iso(addCalendarDays(weekStart(currentWeek()),-1));
   return state.trainingReview?.evidenceThrough!==cutoff||state.trainingReview?.report?.mode!=='active';
@@ -569,7 +587,7 @@ function arcTrainingContext(){
  const eligible=(state.runs||[]).filter(r=>r.date<=evidenceThrough);
  const painRows=(state.runs||[]).filter(r=>r.date<=now&&r.date>=iso(addCalendarDays(today(),-14))&&r.pain!==null&&r.pain!==undefined&&r.pain!=='').map(r=>Number(r.pain)).filter(Number.isFinite);
  return{now,evidenceThrough,freezeThrough,config:cfg,recovery:ready.label,adaptiveEnabled:state.setup.adaptive!==false,
-  activeInjury:Boolean(state.activeInjuryPlanId),recentMaxPain:painRows.length?Math.max(...painRows):null,
+  activeInjury:trainingInjuryContext().active,recentMaxPain:painRows.length?Math.max(...painRows):null,
   lockedIds:[...(state.runs||[]).map(r=>r.planId).filter(Boolean),...(state.plan||[]).filter(p=>p.userLocked||p.manualOverride).map(p=>p.id)],
   dose:window.ARCTrainingDose.aggregate(eligible,evidenceThrough,28,{lt1:arcCurrentLT1(evidenceThrough)}),
   response:window.ARCTrainingCoordinator.compareResponse(eligible,evidenceThrough),
@@ -1988,7 +2006,7 @@ function persistAutomaticFitnessUpdate(before){
  const after=automaticFitnessSnapshot();
  // A new reliable baseline rebuilds ONLY uncompleted prescriptions. The plan
  // builder already protects all past workouts and those linked to recorded runs.
- return (autoFitnessChanged(before,after)||(typeof arcTrainingReviewDue==='function'&&arcTrainingReviewDue()))?buildPlan():save();
+ return (autoFitnessChanged(before,after)||capacityReviewDue()||(typeof arcTrainingReviewDue==='function'&&arcTrainingReviewDue()))?buildPlan():save();
 }
 function autoFitnessSummaryHtml(){
  const model=autoFitnessModel(),effective=kind=>{
@@ -2762,6 +2780,7 @@ function hrvModel(){
 
  const hist=hrvHistory(), values=hist.map(x=>x.value), n=values.length;
  if(!n)return{count:0,status:'not available',factor:1,baseline:null,rolling:null,deviation:null,ready:false,confidence:'none',detail:'No previous-night Garmin HRV values have been logged.'};
+ if(hist.at(-1).date<iso(addCalendarDays(today(),-7)))return{count:n,status:'Update needed',factor:1,baseline:null,rolling:null,deviation:null,ready:false,confidence:'none',detail:'No HRV report in the past seven days.'};
 
  // HRV is used from the first logged value. Early estimates are deliberately
  // low influence because the personal baseline is still provisional.
@@ -2936,6 +2955,8 @@ function validatePlan(plan=state.plan){
   if(p.type!=='Rest'&&p.type!=='Race Day'&&(!p.zone||![p.zone.pace,p.zone.hr,p.zone.power].every(Number.isFinite)))issues.push({severity:'error',id:p.id,message:'Training targets are missing or invalid.'});
  });
  CORE.validatePlanInvariants(plan,state.setup).forEach(error=>issues.push({severity:'error',id:error.field,message:error.message}));
+ const requestedPeak=Number(state.setup.peakLong)||0,plannedPeak=Math.max(0,...(plan||[]).filter(p=>LONG_SESSION_TYPES.has(p.type)).map(p=>Number(p.distance)||0));
+ if(requestedPeak>0&&plannedPeak+.11<requestedPeak)issues.push({severity:'warning',id:'peakLong',message:`Configured peak long run: ${requestedPeak.toFixed(1)} km; current plan reaches ${plannedPeak.toFixed(1)} km. Remaining time, session progression or weekly-distance limits prevent the full target.`});
  const errors=issues.filter(x=>x.severity==='error').length,warnings=issues.length-errors;
  const score=Math.max(0,100-errors*8-warnings*2);
  return{checked:(plan||[]).length,issues,errors,warnings,score,valid:errors===0};
@@ -3115,20 +3136,102 @@ function extendProgrammePause(id){
 }
 function bindProgrammePauseControls(){document.querySelectorAll('#plan [data-pause-action]').forEach(btn=>btn.onclick=()=>{const a=btn.dataset.pauseAction;if(a==='new')openProgrammePauseDialog();else if(a==='resume')resumeProgrammeEarly();else if(a==='extend')extendProgrammePause(btn.dataset.pauseId);else if(a==='cancel')cancelScheduledProgrammePause(btn.dataset.pauseId)})}
 
+// Allocate the whole week together. These frequency-dependent shares are coaching
+// policies, not universal physiological thresholds. Never increase the weekly budget
+// to accommodate a long-run target; report an unsupported peak instead.
+function balancedWeekAllocation(training,assignments,budget,envelope,w){
+ if(budget<1||!training.length)return new Map();
+ const count=training.length,keepCount=Math.min(count,Math.max(1,Math.floor((budget+.001)/2.5)));
+ const longDay=training.find(x=>LONG_SESSION_TYPES.has(assignments.get(x.date)));
+ let chosen=training;
+ if(keepCount<count){
+  let best=null;
+  for(let mask=1;mask<(1<<count);mask++){
+   const subset=training.filter((_,i)=>mask&(1<<i));
+   if(subset.length!==keepCount||(longDay&&!subset.includes(longDay)))continue;
+   const gaps=subset.slice(1).map((x,i)=>(dte(x.date)-dte(subset[i].date))/DAY);
+   // Include the gap into next week, so clustered weekend runs do not win.
+   gaps.push(7-(dte(subset.at(-1).date)-dte(subset[0].date))/DAY);
+   const score=Math.min(...gaps)*100-sum(gaps.map(g=>g*g))-sum(subset.map(x=>training.indexOf(x)))*.001;
+   if(!best||score>best.score)best={subset,score};
+  }
+  chosen=best?.subset||training.slice(0,keepCount);
+ }
+ const gap=(a,b)=>{const days=Math.abs((dte(a.date)-dte(b.date))/DAY)%7;return Math.min(days,7-days)};
+ // One demanding workout for ordinary 3–5-day weeks; a specific long run counts.
+ // Extra quality requires both enough volume and a sixth running day.
+ const maxQuality=budget<20?0:chosen.length>=6&&budget>=50?2:1;
+ const demanding=type=>isQualitySessionType(type)||['Specific long run','Race rehearsal','Progression'].includes(type);
+ let hard=longDay&&demanding(assignments.get(longDay.date))&&maxQuality?[longDay]:[];
+ chosen.filter(x=>x!==longDay).forEach(x=>{
+  const type=assignments.get(x.date)||'Easy';
+  if(isQualitySessionType(type)){
+   if(hard.length>=maxQuality||(longDay&&gap(x,longDay)<2)||hard.some(y=>gap(x,y)<2))assignments.set(x.date,'Easy');
+   else hard.push(x);
+  }
+ });
+ if(longDay&&maxQuality===0)assignments.set(longDay.date,'Long run');
+ const nonLong=chosen.filter(x=>x!==longDay);
+ // Give a well-spaced midweek aerobic session a distinct, meaningful distance.
+ const medium=chosen.length>=4?nonLong.filter(x=>!isQualitySessionType(assignments.get(x.date))&&(!longDay||gap(x,longDay)>=2)&&hard.every(y=>gap(x,y)>=2))
+  .sort((a,b)=>(longDay?gap(b,longDay)-gap(a,longDay):0)||a.date.localeCompare(b.date))[0]:null;
+ for(const x of nonLong)if(['Medium-long','Steady aerobic'].includes(assignments.get(x.date)))assignments.set(x.date,'Easy');
+ if(medium&&budget>=20)assignments.set(medium.date,'Medium-long');
+ const rows=chosen.map(x=>{
+  const requested=assignments.get(x.date)||'Easy',isLong=x===longDay;
+  const cap=capacityAwareSession(requested,budget,w,envelope);
+  return{date:x.date,type:cap.type,cap:cap.km,weight:isLong?0:x===medium?1.45:cap.type==='Recovery'||cap.type==='Shakeout'?.72:isQualitySessionType(cap.type)?1.05:1,
+   km:isLong?cap.km:Math.min(2,cap.km)};
+ });
+ let left=Math.max(0,budget-sum(rows.map(r=>r.km)));
+ for(let step=0;step<20&&left>.001;step++){
+  const open=rows.filter(r=>r.weight>0&&r.km<r.cap-.001),weights=sum(open.map(r=>r.weight));if(!weights)break;
+  let used=0;for(const r of open){const add=Math.min(r.cap-r.km,left*r.weight/weights);r.km+=add;used+=add}left-=used;
+ }
+ // Floor all totals, then distribute remaining tenths without breaching caps.
+ rows.forEach(r=>r.km=Math.floor((r.km+1e-8)*10)/10);
+ for(const r of rows.filter(r=>r.weight>0).sort((a,b)=>b.weight-a.weight)){
+  if(budget-sum(rows.map(x=>x.km))<.1-1e-8)break;
+  if(r.km+.1<=r.cap+1e-8)r.km=Math.round((r.km+.1)*10)/10;
+ }
+ // Structural workout caps can leave some budget unused. Apply the long-run
+ // share to the distance actually allocated as well as to the requested budget.
+ const longRow=longDay&&rows.find(r=>r.date===longDay.date),share=({1:1,2:.55,3:.45,4:.38,5:.32,6:.29,7:.27})[rows.length]||.32;
+ if(longRow&&share<1){const support=sum(rows.filter(r=>r!==longRow).map(r=>r.km));longRow.km=Math.min(longRow.km,Math.floor((support*share/(1-share)+1e-8)*10)/10);}
+ return new Map(rows.map(r=>[r.date,r.km]));
+}
+function longRunProjection(w,anchorWeek,anchorDistance){
+ const target=Math.max(.1,Number(state.setup.peakLong)||anchorDistance),start=Math.min(target,Math.max(.1,anchorDistance));
+ const peakWeek=Math.max(anchorWeek,weeks()-Math.ceil(state.setup.taperDays/7));
+ const buildWeeks=[];
+ for(let week=anchorWeek+1;week<=peakWeek;week++){
+  const recoveryWeek=week%4===0&&phase(week)==='Build'&&week>anchorWeek+1&&week!==peakWeek;
+  if(!recoveryWeek)buildWeeks.push(week);
+ }
+ const steps=buildWeeks.length,requiredGrowth=steps>0?Math.pow(target/start,1/steps)-1:0;
+ // Keep the existing 10% session-growth ceiling. The old fixed +1.5 km limit
+ // prevented feasible configured peaks even when there were enough weeks.
+ // Recovery weeks do not earn an unseen progression step to be caught up later.
+ const growth=Math.min(.10,Math.max(0,requiredGrowth)),elapsed=buildWeeks.filter(week=>week<=w).length;
+ return{distance:Math.min(target,start*Math.pow(1+growth,elapsed)),target,peakWeek,requiredGrowth,limited:requiredGrowth>.10};
+}
 function buildPlan(){
+ if(typeof updateRuntimeDomainRevisions==='function')updateRuntimeDomainRevisions();
  const nowIso=iso(today()),oldPlan=Array.isArray(state.plan)?state.plan:[],oldByDate=new Map(oldPlan.map(p=>[p.date,p]));
- let out=[],total=weeks(),taper=Math.ceil(state.setup.taperDays/7),startCapacity=startingCapacityProfile(),longProgression=Math.max(1,startCapacity.longest);
+ let out=[],projectedLongHistory=[],total=weeks(),taper=Math.ceil(state.setup.taperDays/7),startCapacity=startingCapacityProfile();
+ const planningWeek=currentWeek(),rollingCapacity=startingCapacityProfile(nowIso,true);
  for(let w=1;w<=total;w++){
-   let dp=detailedPhase(w),ph=phase(w),factor=adaptiveFactor(w),base=Math.min(state.setup.maxWeekly,startCapacity.weekly*Math.pow(1+state.setup.growth,w-1));
+   if(w===planningWeek&&state.setup.adaptive!==false)startCapacity=rollingCapacity;
+   const relativeWeek=state.setup.adaptive!==false&&w>=planningWeek?w-planningWeek:w-1;
+   let dp=detailedPhase(w),ph=phase(w),factor=adaptiveFactor(w),base=Math.min(state.setup.maxWeekly,startCapacity.weekly*Math.pow(1+state.setup.growth,relativeWeek));
    if(w%4===0&&ph==='Build')base*=.9;
    if(ph==='Taper'){let left=total-w;base*=left===0?.42:left===1?.62:.78}
    base*=factor;
 
-   let prog=clamp((w-1)/Math.max(1,total-taper-2),0,1),desiredLong=startCapacity.longest+(state.setup.peakLong-startCapacity.longest)*prog;
-   if(w===1)longProgression=startCapacity.longest;
-   else if(ph!=='Taper')longProgression=Math.min(desiredLong,Math.min(longProgression*1.10,longProgression+1.5));
-   let long=longProgression;
-   if(w%4===0&&ph==='Build')long*=.85;
+   const anchorWeek=state.setup.adaptive!==false&&w>=planningWeek?planningWeek:1;
+   const longProjection=longRunProjection(w,anchorWeek,startCapacity.longest);
+   let long=longProjection.distance*Math.min(1,factor);
+   if(w%4===0&&ph==='Build'&&w>anchorWeek+1&&w!==longProjection.peakWeek)long*=.85;
    if(ph==='Taper'){let left=total-w;long=Math.min(long,left===0?0:left===1?18:24)}
    long=(ph==='Taper'&&total===w)?0:Math.max(1,Math.round(long*10)/10);
 
@@ -3145,39 +3248,47 @@ function buildPlan(){
    let training=weekDates.filter(x=>x.cfg[1]&&x.date!==state.setup.raceDate);
    let assignedTypes=training.map(x=>assignments.get(x.date)||'Easy');
    let hasLong=assignedTypes.some(x=>LONG_SESSION_TYPES.has(x));
-   let quality=training.filter(x=>isQualitySessionType(assignments.get(x.date)));
-   let aerobic=training.filter(x=>!isQualitySessionType(assignments.get(x.date))&&!LONG_SESSION_TYPES.has(assignments.get(x.date)));
 
-   // Race week excludes race distance from ordinary training volume. During the
-   // opening on-ramp, less of the non-long-run budget is allocated to quality;
-   // the safe volume is instead distributed across easy aerobic running.
+   // Race distance stays outside the ordinary weekly training budget.
    let trainingBudget=isRaceWeek?Math.min(18,Math.max(8,base*.32)):base;
-   let longDistance=hasLong?Math.min(long,trainingBudget*.62):0;
-   let remaining=Math.max(0,trainingBudget-longDistance),rampActive=startCapacity.rampWeeks>0&&w<=startCapacity.rampWeeks&&ph!=='Taper';
-   let envelope=capacityEnvelopeForWeek(w,trainingBudget,longDistance||long,startCapacity);
-   let rampQualityFraction=[.28,.32,.36,.40][Math.min(3,Math.max(0,w-1))],qualityFraction=isRaceWeek?.32:(rampActive?rampQualityFraction:.48);
-   let rawQualityBudget=quality.length?remaining*qualityFraction:0,structuralQualityBudget=quality.length?sum(quality.map(x=>Math.min(envelope.qualityCap,structuralSessionCeiling(assignments.get(x.date),ph,envelope)))):0;
-   let qualityBudget=quality.length?Math.min(rawQualityBudget,structuralQualityBudget):0;
-   let aerobicBudget=Math.max(0,remaining-qualityBudget);
-   let qualityShare=quality.length?qualityBudget/quality.length:0;
-   let aerobicShare=aerobic.length?aerobicBudget/aerobic.length:0;
+   const supportedDays=Math.min(training.length,Math.max(1,Math.floor((trainingBudget+.001)/2.5)));
+   const longShare=({1:1,2:.55,3:.45,4:.38,5:.32,6:.29,7:.27})[supportedDays]||.32;
+   const priorLongs=projectedLongHistory.filter(p=>(weekStart(w)-dte(p.date))/DAY<=30).map(p=>p.distance);
+   const progressionCeiling=priorLongs.length?Math.max(...priorLongs)*1.10:long;
+   const longDistance=hasLong?Math.min(long,trainingBudget*longShare,progressionCeiling,Math.max(1,trainingBudget-2*(supportedDays-1))):0;
+   let envelope=capacityEnvelopeForWeek(relativeWeek+1,trainingBudget,longDistance||long,{...startCapacity,enabledDays:supportedDays});
+   // Future weeks are projections; today's ceiling is anchored to demonstrated capacity.
+   envelope.startLongest=startCapacity.longest;
+   // Completed, past and manually protected workouts already consume this week's
+   // budget. Rebalance only what is still available; never spend those km twice.
+   const protectedByDate=new Map();
+   for(const {date} of weekDates){const existing=oldByDate.get(date);if(existing&&(date<nowIso||existing.userLocked||existing.manualOverride||(state.runs||[]).some(r=>r.planId===existing.id||(r.date===date&&r.matchStatus==='matched'))))protectedByDate.set(date,existing);}
+   const committed=[...protectedByDate.values()].filter(p=>!['Rest','Race Day'].includes(p.type));
+   const remainingBudget=Math.max(0,trainingBudget-sum(committed.map(p=>Number(p.distance)||0)));
+   const remainingTraining=training.filter(x=>!protectedByDate.has(x.date));
+   const committedHard=committed.filter(p=>isQualitySessionType(p.type)||['Specific long run','Race rehearsal','Progression'].includes(p.type)).length;
+   if(committedHard>=(supportedDays>=6&&trainingBudget>=50?2:1))for(const x of remainingTraining){const type=assignments.get(x.date);if(isQualitySessionType(type))assignments.set(x.date,'Easy');else if(['Specific long run','Race rehearsal','Progression'].includes(type))assignments.set(x.date,'Long run');}
+   const remainingDays=Math.min(remainingTraining.length,Math.max(1,Math.floor((remainingBudget+.001)/2.5)));
+   const remainingEnvelope=capacityEnvelopeForWeek(relativeWeek+1,remainingBudget,longDistance||long,{...startCapacity,enabledDays:remainingDays});
+   const allocation=balancedWeekAllocation(remainingTraining,assignments,remainingBudget,remainingEnvelope,relativeWeek+1);
+   envelope=remainingEnvelope;
 
    weekDates.forEach(({dateObj,date,dayName,cfg})=>{
      let requestedType=date===state.setup.raceDate?'Race Day':(cfg[1]?(assignments.get(date)||'Easy'):'Rest');
      if(isRaceWeek&&requestedType==='Fitness assessment')requestedType='Easy';
      if(isRaceWeek&&LONG_SESSION_TYPES.has(requestedType))requestedType='Easy';
+     if(requestedType!=='Rest'&&requestedType!=='Race Day'&&!allocation.has(date))requestedType='Rest';
 
      let dist=0;
      if(requestedType==='Race Day')dist=state.setup.raceDistance;
-     else if(LONG_SESSION_TYPES.has(requestedType))dist=longDistance;
-     else if(isQualitySessionType(requestedType))dist=qualityShare;
-     else if(requestedType!=='Rest')dist=aerobicShare;
+     if(requestedType!=='Rest'&&requestedType!=='Race Day')dist=allocation.get(date)||0;
 
-     let capacity=requestedType==='Rest'||requestedType==='Race Day'?{type:requestedType,km:dist,requestedKm:dist,capacityCeiling:null,capacityLimited:false,typeChanged:false,originalType:requestedType,onRampWeek:0,onRampWeeks:startCapacity.rampWeeks,capacityReason:''}:capacityAwareSession(requestedType,dist,w,envelope);
+     let capacity=requestedType==='Rest'||requestedType==='Race Day'?{type:requestedType,km:dist,requestedKm:dist,capacityCeiling:null,capacityLimited:false,typeChanged:false,originalType:requestedType,onRampWeek:0,onRampWeeks:startCapacity.rampWeeks,capacityReason:''}:capacityAwareSession(requestedType,dist,relativeWeek+1,envelope);
      let type=capacity.type,z=zone(type,date),id=`${date}-${type}`,detail=prescription(type,capacity.km,w,ph,z,capacity);
      if(capacity.capacityReason){detail.whyAmount=`${detail.whyAmount||'The amount follows the current programme load.'} ${capacity.capacityReason}`;}
      let prescribedDistance=Number.isFinite(detail.totalDistance)?detail.totalDistance:Math.round(capacity.km*10)/10;
-     let item={id,week:w,date,day:dayName,type,distance:prescribedDistance,phase:ph,detailedPhase:dp,factor,zone:z,requestedType:capacity.typeChanged?capacity.originalType:null,capacityCeiling:capacity.capacityCeiling,capacityLimited:capacity.capacityLimited,onRampWeek:capacity.onRampWeek,onRampWeeks:capacity.onRampWeeks,capacityReason:capacity.capacityReason,...detail};
+     const capacityRationale=`Based on ${startCapacity.source}: ${startCapacity.weekly.toFixed(1)} km/week and a ${startCapacity.longest.toFixed(1)} km longest run. The long run progresses toward your configured ${Number(state.setup.peakLong).toFixed(1)} km peak before taper. This week's ${trainingBudget.toFixed(1)} km budget is distributed across ${allocation.size+committed.length} runs. New long-run allocations use a ${Math.round(longShare*100)}% share ceiling (${longDistance.toFixed(1)} km maximum). A midweek aerobic run carries more distance than easy and recovery sessions when capacity allows. The peak target is conditional on enough supporting weekly volume. Already completed or protected sessions count toward this budget before remaining running is allocated. Future weeks are reviewed against completed training.`;
+     let item={id,week:w,date,day:dayName,type,distance:prescribedDistance,phase:ph,detailedPhase:dp,factor,zone:z,requestedType:capacity.typeChanged?capacity.originalType:null,capacityCeiling:capacity.capacityCeiling,capacityLimited:capacity.capacityLimited,onRampWeek:capacity.onRampWeek,onRampWeeks:capacity.onRampWeeks,capacityReason:capacity.capacityReason,capacityRationale,...detail};
      const existing=oldByDate.get(date),hasLinkedEvidence=existing&&(state.runs||[]).some(r=>r.planId===existing.id||((r.date===date)&&r.matchStatus==='matched'));
      // Preserve only genuine history or a future/today prescription that already has linked run evidence.
      // All other current/future days must take the freshly generated item. Keeping a same-id
@@ -3187,6 +3298,7 @@ function buildPlan(){
      let check=validateWorkout(selected);
      if(!check.valid){recordDiagnostic(`Invalid generated workout ${id}`,new Error(check.errors.join(' ')));selected=safeWorkoutFallback(item)}
      out.push(selected);
+     if(LONG_SESSION_TYPES.has(selected.type))projectedLongHistory.push({date:selected.date,distance:selected.distance});
    });
  }
  out=applyProgrammePausesToPlan(out,state.programPauses||[],{nowIso});
@@ -3194,7 +3306,7 @@ function buildPlan(){
  if(typeof arcCoordinatorReport!=='undefined'&&arcCoordinatorReport?.evidenceThrough){
   state.trainingReview={version:2,evidenceThrough:arcCoordinatorReport.evidenceThrough,evaluatedAt:new Date().toISOString(),report:arcCoordinatorReport};
  }
- state.plan=out;state.planEngineVersion=PLAN_ENGINE_VERSION;state.schemaVersion=SCHEMA;state.lastPlanHealth=validatePlan(out);return save()
+ state.plan=out;state.planEngineVersion=PLAN_ENGINE_VERSION;state.schemaVersion=SCHEMA;state.capacityReviewStamp=capacityReviewStamp();state.lastPlanHealth=validatePlan(out);return save()
 }
 
 function prescription(type,km,w,ph,z,context={}){
@@ -3230,13 +3342,12 @@ function prescription(type,km,w,ph,z,context={}){
  }
  if(bt==='Intervals'){
   let rep=ph==='Build'||ph==='Peak'?.8:.4,rec=rep===.8?.4:.2;if(originalType==='Hills'||originalType==='Fartlek'){rep=.4;rec=.2}if(originalType==='Race-pace intervals'&&raceProfile().key==='10k'){rep=1;rec=.4}if(originalType==='VO₂max intervals'){rep=.8;rec=.4}
-  const total=Math.max(3,r1(km)),maxReps=rep>=.8?6:8,minShell=context.onRampWeek?2.0:2.4;
+  const total=Math.max(3,r1(km)),maxReps=rep>=.8?6:8,minShell=2.4;
   let maxFit=Math.floor((total-minShell+rec)/(rep+rec));maxFit=clamp(maxFit,2,maxReps);
-  if(context.onRampWeek)maxFit=Math.min(maxFit,Math.min(maxReps,3+context.onRampWeek));
   if(ph==='Taper'){rep=.4;rec=.2;maxFit=Math.min(maxFit,4)}
   const reps=Math.max(2,maxFit),recoveries=Math.max(0,reps-1),fast=r1(reps*rep),recoveryTotal=r1(recoveries*rec),main=r1(fast+recoveryTotal),shell=Math.max(1.4,total-main);
   let warm=r1(Math.min(2.5,Math.max(.8,shell*.58))),cool=r1(Math.max(.6,total-main-warm));warm=r1(Math.max(.8,total-main-cool));
-  return result(warm,main,cool,{warmup:`${fmt(warm)} km easy, with drills and relaxed strides near the end`,main:`${reps} × ${Math.round(rep*1000)} m fast (${fmt(fast)} km) with ${recoveries} × ${Math.round(rec*1000)} m easy-jog recovery (${fmt(recoveryTotal)} km) between repetitions; main set ${fmt(main)} km total`,cooldown:`${fmt(cool)} km very easy`,purpose:originalType==='Hills'&&context.onRampWeek?'Introduce controlled hill strength without exceeding current running capacity.':rep>=.8?'Improve aerobic power and the ability to sustain strong repeatable efforts.':'Improve VO₂max, leg speed and running economy with controlled repeatable efforts.',coach:'Pace, HR and power targets apply only to the fast repetitions. Each recovery is completed between repetitions; there is no recovery after the final repetition. The complete session is capacity-capped before repetitions are selected.',fuel:'Arrive hydrated; carbohydrate is useful when the total session exceeds 60 minutes.',targetScope:'Fast repetitions only',repetitions:reps,recoveryCount:recoveries,fastDistance:fast,recoveryDistance:recoveryTotal,accounting:[{label:'Warm-up',km:warm},{label:'Fast running',km:fast},{label:'Recoveries',km:recoveryTotal},{label:'Cooldown',km:cool}],whyThis:originalType==='Hills'&&context.onRampWeek?'Short controlled hills introduce quality running while preserving a conservative opening load.':'This session develops aerobic power and running economy through repeatable high-quality efforts.',whyAmount:`${reps} repetitions fit inside the ${fmt(total)} km session ceiling; hard volume is reduced before easy running is removed.`,skipImpact:'Missing one interval session has limited effect. Do not add it to another day; resume the plan and protect the next long run.'});
+  return result(warm,main,cool,{warmup:`${fmt(warm)} km easy, with drills and relaxed strides near the end`,main:`${reps} × ${Math.round(rep*1000)} m fast (${fmt(fast)} km) with ${recoveries} × ${Math.round(rec*1000)} m easy-jog recovery (${fmt(recoveryTotal)} km) between repetitions; main set ${fmt(main)} km total`,cooldown:`${fmt(cool)} km very easy`,purpose:originalType==='Hills'?'Introduce controlled hill strength without exceeding current running capacity.':rep>=.8?'Improve aerobic power and the ability to sustain strong repeatable efforts.':'Improve VO₂max, leg speed and running economy with controlled repeatable efforts.',coach:'Pace, HR and power targets apply only to the fast repetitions. Each recovery is completed between repetitions; there is no recovery after the final repetition. The complete session is capacity-capped before repetitions are selected.',fuel:'Arrive hydrated; carbohydrate is useful when the total session exceeds 60 minutes.',targetScope:'Fast repetitions only',repetitions:reps,recoveryCount:recoveries,fastDistance:fast,recoveryDistance:recoveryTotal,accounting:[{label:'Warm-up',km:warm},{label:'Fast running',km:fast},{label:'Recoveries',km:recoveryTotal},{label:'Cooldown',km:cool}],whyThis:originalType==='Hills'?'Short controlled hills introduce quality running while preserving a conservative opening load.':'This session develops aerobic power and running economy through repeatable high-quality efforts.',whyAmount:`${reps} repetitions fit inside the ${fmt(total)} km session ceiling; hard volume is reduced before easy running is removed.`,skipImpact:'Missing one interval session has limited effect. Do not add it to another day; resume the plan and protect the next long run.'});
  }
 
  if(bt==='Tempo'){
@@ -3596,7 +3707,7 @@ const interpretations={
  'Recovery':s=>s==null?'Add recovery ratings after runs to create evidence.':s>=75?'Recovery ratings support normal training.':'Recovery ratings suggest fatigue management is needed.',
  'Pain status':s=>s==null?'Add pain ratings after runs to create evidence.':s>=80?'Pain evidence is reassuring.':'Pain evidence warrants caution and possible load reduction.',
  'Preparation time':s=>s>=80?'Sufficient build time remains.':s>=60?'The timeline is workable but has little disruption margin.':s>=40?'The required progression is aggressive.':'Too little build time remains for the current peak targets.',
- 'Training opportunity':s=>s>=95?'Weekly training frequency supports the race profile and planned load.':s>=75?'The selected frequency is workable but offers less load-distribution flexibility.':s>=55?'Training opportunities are materially limited for this race distance, phase and ambition.':'Too few weekly training opportunities support the current race goal and planned peak load.',
+ 'Training opportunity':s=>s>=95?'Available training days support the race profile and planned load.':s>=75?'The selected frequency is workable but offers less load-distribution flexibility.':s>=55?'Training opportunities are materially limited for this race distance, phase and ambition.':'Too few weekly training opportunities support the current race goal and planned peak load.',
  'Specificity':s=>s==null?'No marathon-specific sessions are due yet.':s>=80?'Specific sessions are being completed reliably.':'Marathon-specific execution is incomplete.'
 };
 const actions={
@@ -3642,7 +3753,7 @@ function coachLabel(name,score){
  const labels={
   'Fitness':score>=85?'Current fitness supports the race target':'Fitness evidence needs strengthening',
   'Preparation time':score>=80?'The preparation timeline is sufficient':'The preparation timeline is tight',
-  'Training opportunity':score>=95?'Weekly training frequency supports the goal':'Training frequency limits the preparation plan',
+  'Training opportunity':score>=95?'Available training days support the goal':'Training frequency limits the preparation plan',
   'Endurance':score>=75?'Long-run endurance is progressing well':'Long-run endurance remains a limiter',
   'Adherence':score>=80?'Training volume is being completed reliably':'Completed volume is below plan',
   'Consistency':score>=80?'Weekly training frequency is consistent':'Session consistency needs attention',
@@ -3704,9 +3815,31 @@ function probabilityFromScenario(c,pred,confidenceScore,projected=false){
  const provisional=CORE.predictionMode(c.evidenceCoverage).provisional;
  return{probability,label:provisional?'Provisional':probabilityLabel(probability),provisional,sigma:uncertainty.baseSigma,fastSigma:uncertainty.fastSigma,slowSigma:uncertainty.slowSigma,rangeLow,rangeHigh};
 }
+function programmeFrequencySummary(viewWeek=currentWeek(),plan=state.plan){
+ const availableDays=state.days.filter(d=>d[1]).length,rows=Array.isArray(plan)?plan:[];
+ const weekRows=rows.filter(p=>p.week===viewWeek),running=p=>!['Rest','Race Day'].includes(p.type)&&Number(p.distance)>0;
+ const count=items=>new Set(items.filter(running).map(p=>p.date)).size;
+ const scheduledDays=weekRows.length?count(weekRows):null,buildCounts=[],allBuildCounts=[];
+ for(let w=1;w<=weeks();w++){
+  const items=rows.filter(p=>p.week===w);
+  if(items.length&&!items.some(p=>p.phase==='Taper'||p.detailedPhase==='Taper'||p.type==='Race Day')){
+   const n=count(items);allBuildCounts.push(n);if(w>=currentWeek())buildCounts.push(n);
+  }
+ }
+ // Taper deliberately reduces frequency; it does not erase the build schedule.
+ const scoreCounts=buildCounts.length?buildCounts:allBuildCounts;
+ const averageDays=scoreCounts.length?sum(scoreCounts)/scoreCounts.length:scheduledDays;
+ const minimumDays=buildCounts.length?Math.min(...buildCounts):scheduledDays,maximumDays=buildCounts.length?Math.max(...buildCounts):scheduledDays;
+ const buildLabel=minimumDays===null?'Schedule not built yet':minimumDays===maximumDays?`${minimumDays} scheduled runs/week`:`${minimumDays}–${maximumDays} scheduled runs/week`;
+ const weekLabel=scheduledDays===null?`${availableDays} days available; schedule not built yet`:`${availableDays} days available; ${scheduledDays} runs scheduled in Week ${viewWeek}`;
+ const reason=scheduledDays!==null&&scheduledDays<availableDays?(weekRows.some(p=>p.programPauseId)?'Programme pause affects this week.':weekRows.some(p=>p.phase==='Taper'||p.type==='Race Day')?'Taper or race-week scheduling.':'The remaining available days are rest while running volume builds.') : '';
+ const description=`${weekLabel}. ${buildCounts.length?buildLabel+' in remaining build weeks.':allBuildCounts.length?'Build phase completed.':'Schedule not built yet.'}`;
+ return{availableDays,scheduledDays,averageDays,minimumDays,maximumDays,buildLabel,weekLabel,reason,description};
+}
 function planSettingsProfile(c){
  const future=state.plan.filter(p=>p.type!=='Rest'&&p.type!=='Race Day'&&dte(p.date)>=today()&&dte(p.date)<=dte(state.setup.raceDate));
- const enabledDays=Math.max(1,state.days.filter(d=>d[1]).length);
+ const frequency=programmeFrequencySummary(),availableDays=frequency.availableDays;
+ const enabledDays=frequency.averageDays===null?availableDays:frequency.averageDays;
  const futureWeeks=Math.max(1,c.weeksRemaining);
  const weekTotals=[];for(let w=currentWeek();w<=weeks();w++){const km=sum(state.plan.filter(p=>p.week===w&&p.type!=='Rest').map(p=>Number(p.distance)||0));if(km>0)weekTotals.push(km)}
  const plannedPeak=weekTotals.length?Math.max(...weekTotals):Number(state.setup.maxWeekly)||0;
@@ -3730,7 +3863,7 @@ function planSettingsProfile(c){
  const requiredAtGrowth=Math.log(Math.max(1,reachRatio))/Math.log(1+growth);
  const reachabilityScore=clamp((availableBuild/Math.max(1,requiredAtGrowth))*100,0,100);
  const score=.25*volumeScore+.25*longScore+.12*frequencyScore+.12*progressionScore+.12*taperScore+.09*intensityScore+.05*reachabilityScore;
- return{score:clamp(score,0,100),plannedPeak,peakLong,enabledDays,growth,taperDays,qualityShare,easyShare,volumeScore,longScore,frequencyScore,progressionScore,taperScore,intensityScore,reachabilityScore,futureWeeks,totalKm};
+ return{score:clamp(score,0,100),plannedPeak,peakLong,enabledDays,availableDays,frequency,growth,taperDays,qualityShare,easyShare,volumeScore,longScore,frequencyScore,progressionScore,taperScore,intensityScore,reachabilityScore,futureWeeks,totalKm};
 }
 function projectedPreparationModel(c){
  const profile=planSettingsProfile(c);
@@ -3797,7 +3930,7 @@ function planHealthAssessment(c=confidence()){
   {name:'Progression safety',score:profile.progressionScore,weight:.16,detail:`Configured maximum weekly growth ${(profile.growth*100).toFixed(1)}%.`},
   {name:'Intensity distribution',score:profile.intensityScore,weight:.14,detail:`${Math.round(profile.qualityShare*100)}% quality and ${Math.round(profile.easyShare*100)}% easy/long-run distance.`},
   {name:'Taper structure',score:profile.taperScore,weight:.14,detail:`${profile.taperDays} taper days with generated volume reduction.`},
-  {name:'Training frequency',score:profile.frequencyScore,weight:.10,detail:`${profile.enabledDays} enabled running days per week.`},
+  {name:'Training frequency',score:profile.frequencyScore,weight:.10,detail:profile.frequency.description},
   {name:'Target reachability',score:profile.reachabilityScore,weight:.10,detail:'Available build time compared with the progression needed to reach the planned peak safely.'}
  ];
  let score=sum(components.map(x=>x.score*x.weight));
@@ -3808,7 +3941,7 @@ function planHealthAssessment(c=confidence()){
  if(profile.progressionScore<75)recommendations.push(`Reduce maximum weekly growth from ${(profile.growth*100).toFixed(0)}% to approximately 5–10% and use recovery weeks.`);
  if(profile.intensityScore<75)recommendations.push('Keep most distance easy and limit demanding quality work to a sustainable share of total volume.');
  if(profile.taperScore<75)recommendations.push('Use a progressive 10–21 day taper with reduced volume while retaining small doses of intensity.');
- if(profile.frequencyScore<60)recommendations.push('Distribute the planned load across an additional running day if your schedule and injury history allow.');
+ if(profile.frequencyScore<60)recommendations.push(profile.availableDays>profile.enabledDays?'Your available days exceed the current scheduled frequency. Use the extra days as running volume builds.':'Distribute the planned load across an additional running day if your schedule and injury history allow.');
  if(profile.reachabilityScore<75)recommendations.push('Extend the preparation period or reduce peak targets so the plan does not require rushed progression.');
  if(validation.errors)recommendations.unshift(`Resolve ${validation.errors} structural validation error${validation.errors===1?'':'s'} before following the plan.`);
  if(!recommendations.length)recommendations.push('No material structural change is recommended. Continue to let recovery and execution govern weekly adaptation.');
@@ -4066,7 +4199,7 @@ function renderDashboard(){
  const personalModelEl=$('personalResponseModel');if(personalModelEl)personalModelEl.innerHTML=personalResponseModelHtml();
  const pf=engine.projection.profile;
  const predictionModelContent=$('predictionModelContent');
- if(predictionModelContent)predictionModelContent.innerHTML=`<div class="modelSteps"><section><b>Race today — central time</b><p>Latest valid assessment is extrapolated to ${state.setup.raceDistance.toFixed(1)} km. Marathon durability changes the distance exponent from 1.06 toward 1.115 when long-run, weekly-volume and specific-session evidence is incomplete.</p><code>${fmtTime(engine.pred)} at ${pace(engine.pred/state.setup.raceDistance)}</code></section><section><b>Follow programme — central time</b><p>The programme scenario recalculates durability and plan-derived fitness from the actual settings. Plan Health is ${Math.round(engine.projection.planHealthScore)}/100: peak ${pf.plannedPeak.toFixed(1)} km/week, longest run ${pf.peakLong.toFixed(1)} km, ${pf.enabledDays} running days/week, ${(pf.growth*100).toFixed(1)}% growth, ${pf.taperDays} taper days and ${Math.round(pf.qualityShare*100)}% quality distance.</p><code>${fmtTime(engine.projection.predictedTime)} at ${pace(engine.projection.predictedTime/state.setup.raceDistance)} · durability exponent ${engine.projection.projectedExponent.toFixed(3)} · projected fitness ${engine.projection.projectedFitnessIndex.toFixed(1)} · taper ${(engine.projection.taperGain*100).toFixed(1)}% · completion ${Math.round(clamp(Number(engine.projection.completionAssumption)||.85,.75,.93)*100)}%</code></section><section><b>Target probability</b><p>The central time is treated as the median of an asymmetric finish-time distribution. The faster tail is narrower and the slower tail wider. Current evidence and execution confidence control the width. Probability is the area finishing at or before ${fmtTime(state.setup.targetTime)}.</p><code>Today ${Math.round(engine.currentModel.probability)}% · programme ${Math.round(engine.projectedModel.probability)}% · displayed as central 70% ranges</code></section></div><p class="muted compact">The relationships are evidence-informed but the exact coefficients are app calibration assumptions, not a clinically or externally validated prediction equation.</p>`;
+ if(predictionModelContent)predictionModelContent.innerHTML=`<div class="modelSteps"><section><b>Race today — central time</b><p>Latest valid assessment is extrapolated to ${state.setup.raceDistance.toFixed(1)} km. Marathon durability changes the distance exponent from 1.06 toward 1.115 when long-run, weekly-volume and specific-session evidence is incomplete.</p><code>${fmtTime(engine.pred)} at ${pace(engine.pred/state.setup.raceDistance)}</code></section><section><b>Follow programme — central time</b><p>The programme scenario recalculates durability and plan-derived fitness from the actual settings. Plan Health is ${Math.round(engine.projection.planHealthScore)}/100: peak ${pf.plannedPeak.toFixed(1)} km/week, longest run ${pf.peakLong.toFixed(1)} km, ${pf.frequency.buildLabel} (${pf.availableDays} days available), ${(pf.growth*100).toFixed(1)}% growth, ${pf.taperDays} taper days and ${Math.round(pf.qualityShare*100)}% quality distance.</p><code>${fmtTime(engine.projection.predictedTime)} at ${pace(engine.projection.predictedTime/state.setup.raceDistance)} · durability exponent ${engine.projection.projectedExponent.toFixed(3)} · projected fitness ${engine.projection.projectedFitnessIndex.toFixed(1)} · taper ${(engine.projection.taperGain*100).toFixed(1)}% · completion ${Math.round(clamp(Number(engine.projection.completionAssumption)||.85,.75,.93)*100)}%</code></section><section><b>Target probability</b><p>The central time is treated as the median of an asymmetric finish-time distribution. The faster tail is narrower and the slower tail wider. Current evidence and execution confidence control the width. Probability is the area finishing at or before ${fmtTime(state.setup.targetTime)}.</p><code>Today ${Math.round(engine.currentModel.probability)}% · programme ${Math.round(engine.projectedModel.probability)}% · displayed as central 70% ranges</code></section></div><p class="muted compact">The relationships are evidence-informed but the exact coefficients are app calibration assumptions, not a clinically or externally validated prediction equation.</p>`;
  $('currentPreparationScore').textContent=Number.isFinite(c.overall)?Math.round(c.overall)+' / 100':'Not scored';
   $('evidenceBadge').textContent=`Evidence ${Math.round(c.evidenceCoverage*100)}%`;
  const evidenceContributions=engine.projectedPreparation.pillars.map(p=>({name:p.name,points:p.weight*p.coverage*100,weight:p.weight,coverage:p.coverage}));
@@ -4431,7 +4564,7 @@ function workoutHtml(p){
  const completedScore=linked?workoutScore(linked,p):null;
  const adaptedLoad=Math.abs(Number(p.factor||1)-1)>=.005,calibrated=Math.abs(Number(z.fitnessIndex||100)-100)>=.5;
  const statusLabel=st==='completed'?'Completed':st==='missed'?'Missed':st==='today'?'Today':st==='rest'?'Rest':'Upcoming';
- const chips=[];if(p.pauseReentry)chips.push(`<span class="planAdaptChip pauseReentryChip">Re-entry ${p.pauseReentryStep}/${p.pauseReentryTotal}</span>`);if(p.onRampWeek)chips.push(`<span class="planAdaptChip">On-ramp ${p.onRampWeek}/${p.onRampWeeks}</span>`);if(p.capacityLimited)chips.push('<span class="planAdaptChip">Capacity-capped</span>');if(adaptedLoad)chips.push('<span class="planAdaptChip">Load adapted</span>');if(calibrated)chips.push('<span class="planAdaptChip">Pace/power calibrated</span>');
+ const chips=[];if(p.pauseReentry)chips.push(`<span class="planAdaptChip pauseReentryChip">Re-entry ${p.pauseReentryStep}/${p.pauseReentryTotal}</span>`);if(p.capacityLimited)chips.push('<span class="planAdaptChip">Capacity-capped</span>');if(adaptedLoad)chips.push('<span class="planAdaptChip">Load adapted</span>');if(calibrated)chips.push('<span class="planAdaptChip">Pace/power calibrated</span>');
  const quick=p.type==='Rest'?'' : `<div class="planWorkoutQuick"><span><b>${Number(p.distance).toFixed(1)}</b><small>km</small></span><span><b>${pace(z.pace)}</b><small>pace</small></span><span><b>${Number.isFinite(Number(z.power))?Math.round(z.power):'—'}</b><small>W</small></span></div>`;
  const completion=linked?`<div class="planCompletedEvidence"><span>${planTinyIcon('check')}</span><div><small>COMPLETED EVIDENCE</small><b>${Number(linked.distanceKm).toFixed(1)} km${Number.isFinite(completedScore)?` · ${Math.round(completedScore)}/100 execution`:''}</b></div></div>`:'';
  if(p.type==='Rest'){const paused=Boolean(p.programPauseId),pauseLabel=paused?programmePauseReasonLabel(p.programPauseReason):null;return`<details class="workout planWorkout restWorkout ${paused?'programmePausedWorkout':''}" data-id="${esc(p.id)}"><summary class="planWorkoutSummary"><div class="planDateBox"><small>${day}</small><b>${dt.getDate()}</b><span>${month}</span></div><span class="planWorkoutIcon">${planWorkoutPictogram(p.type)}</span><div class="planWorkoutIdentity"><div class="planWorkoutName"><h3>${paused?'Programme paused':'Rest'}</h3><span class="planStatus ${paused?'paused':st}">${paused?'Paused':statusLabel}</span></div><p>${esc(paused?`${pauseLabel}${p.programPauseOriginalType?` · ${p.programPauseOriginalType} removed`:''}`:p.purpose)}</p>${paused?'<div class="planAdaptChips"><span class="planAdaptChip pauseChip">No catch-up</span></div>':''}</div></summary><div class="planWorkoutBody"><ul class="planBulletList"><li>${esc(p.coach)}</li><li>${esc(paused?`Pause window ${fmtDate(p.programPauseStart)}–${fmtDate(p.programPauseEnd)}.`:p.fuel)}</li></ul></div></details>`}
@@ -4537,7 +4670,7 @@ function todayWorkoutStructure(p){
  return`<div class="todayWorkoutViz"><div class="workoutVizHeader"><span>WORKOUT STRUCTURE</span><b>${esc(p.distanceCheck||`${Number(p.distance).toFixed(1)} km total`)}</b></div><svg class="workoutProfile" viewBox="0 0 600 104" preserveAspectRatio="none" role="img" aria-label="Workout structure with ${warm.toFixed(1)} kilometre warm-up, ${esc(repLabel)}, and ${cool.toFixed(1)} kilometre cooldown"><line class="profileBaseline" x1="18" y1="77" x2="582" y2="77"/>${shapes}<text x="${(plotX+warmW/2).toFixed(1)}" y="94">WU ${warm.toFixed(1)} km</text><text class="mainLabel" x="${(mainX+mainW/2).toFixed(1)}" y="14">${esc(repLabel)}</text><text x="${(coolX+coolW/2).toFixed(1)}" y="94">CD ${cool.toFixed(1)} km</text></svg><div class="workoutVizLegend"><span><i class="warmKey"></i>Warm-up</span><span><i class="workKey"></i>Work</span>${recoveries?'<span><i class="recoveryKey"></i>Recovery</span>':''}<span><i class="coolKey"></i>Cooldown</span></div></div>`;
 }
 function todayActiveInjury(){
- const injury=(state.injuries||[]).find(x=>x.id===state.activeInjuryPlanId);if(!injury)return{injury:null,progress:null,day:null};
+ const context=trainingInjuryContext(),injury=context.active?context.injury:null;if(!injury)return{injury:null,progress:null,day:null};
  const progress=injuryPrediction(injury),todayStr=iso(today());
  const day=buildRehabCalendar(injury,progress).find(d=>d.date===todayStr)||rehabCalendarDay(injury,progress,todayStr,rehabPlanDayIndex(injury,todayStr));
  return{injury,progress,day};
@@ -4567,7 +4700,7 @@ function todayWorkoutCard(p,injuryDay){
    </section>`;
  }
  const z=p.zone||{},targetScope=esc(p.targetScope||'main set');
- const caution=injuryDay?['Active rehabilitation takes priority over this running prescription.','Only run if today’s rehabilitation criteria and safety rule allow it.']:(p.onRampWeek?[`Capacity on-ramp week ${p.onRampWeek} of ${p.onRampWeeks}: this session is limited by your starting training capacity.`]:null);
+ const caution=injuryDay?['Active rehabilitation takes priority over this running prescription.','Only run if today’s rehabilitation criteria and safety rule allow it.']:null;
  return`<section class="todayRunnerCard todayWorkoutCard">
    <div class="runnerSectionHead"><span class="runnerCardIcon">${todayPictogram('shoe')}</span><div><small>TODAY’S RUNNING PLAN</small><h3>${esc(p.type)}</h3><p>${esc(p.phase||phase(currentWeek()))} · ${Number(p.distance).toFixed(1)} km</p></div></div>
    ${caution?todayBulletList(caution,'runnerBullets cautionBullets'):''}
@@ -4878,9 +5011,9 @@ function coachIntelTodayHtml({todayRun,plan,engine,report,ready,priorityTitle,pr
  const fitPoints=(fitness.history||[]).filter(x=>x&&CORE.isIsoDate(x.date));
  metricsRows.push(coachIntelMetricRow({label:'Estimated VO₂max',points:fitPoints.map(x=>({date:x.date,value:x.value})),asOf:key,unit:'mL/kg/min',digits:1,confidence:latest?.confidence||'',note:'Submaximal HR–pace oxygen-cost estimate; the number is not a direct laboratory measurement.'}));
  if(fitness.group)metricsRows.push(coachIntelMetricRow({label:'VO₂-based fitness age',points:fitPoints.filter(x=>Number.isFinite(x.ageEquivalent)).map(x=>({date:x.date,value:x.ageEquivalent})),asOf:key,unit:'years',digits:1,lowerBetter:true,note:'Population-reference equivalent from the same VO₂max model; not Garmin fitness age or biological age.'}));
- else metricsRows.push(`<article class="ciMetric"><small>VO₂-based fitness age</small><b>—</b><span class="ciDelta neutral">Not configured</span><p>Set birth year and reference group in Progress; no age is invented.</p></article>`);
+ else metricsRows.push(`<article class="ciMetric"><small>VO₂-based fitness age</small><b>—</b><span class="ciDelta neutral">Not configured</span><p>Set birth year and reference group in Progress.</p></article>`);
  const cpHistory=coachIntelCalibrationHistory('power',key);
- metricsRows.push(cpHistory.length?coachIntelMetricRow({label:'Critical power',points:cpHistory,asOf:key,unit:'W',digits:0,confidence:cp?.automatic?'automatic':'dated calibration',note:`Source: ${cp?.source||'dated calibration'}. A change is shown only from qualified observations.`}):coachIntelRetainedMetricRow({label:'Critical power',value:cp?.value,unit:'W',note:`${cp?.source||'No CP measurement'}. A legacy setup value is retained but not treated as a new fitness measurement.`}));
+ metricsRows.push(cpHistory.length?coachIntelMetricRow({label:'Critical power',points:cpHistory,asOf:key,unit:'W',digits:0,confidence:cp?.automatic?'automatic':'dated calibration',note:`Source: ${cp?.source||'dated calibration'}.`}):coachIntelRetainedMetricRow({label:'Critical power',value:cp?.value,unit:'W',note:`${cp?.source||'No CP measurement'}.`}));
  const lt1Now=lt1?.status==='provisional'&&Number.isFinite(Number(lt1.hr))?Number(lt1.hr):null;
  const lt1Points=[];
  for(const days of [28,7,0]){
@@ -4893,29 +5026,29 @@ function coachIntelTodayHtml({todayRun,plan,engine,report,ready,priorityTitle,pr
  if(lt1Now!==null)metricsRows.push(coachIntelMetricRow({label:'LT1 · provisional proxy',points:lt1Points,asOf:key,unit:'bpm',digits:0,directionless:true,confidence:'low confidence',note:`${lt1.reason||'Estimated from sustained HR decoupling.'} Neither a lab LT1 measurement nor an automatically estimated LT1 pace/power.`}));
  else metricsRows.push(`<article class="ciMetric"><small>LT1 · aerobic boundary</small><b>—</b><span class="ciDelta neutral">Not established</span><p>${esc(lt1?.reason||'Not enough repeatable aerobic-drift evidence.')}</p></article>`);
  const lt2History=coachIntelCalibrationHistory('hr',key);
- metricsRows.push(lt2History.length?coachIntelMetricRow({label:'LT2 · threshold HR',points:lt2History,asOf:key,unit:'bpm',digits:0,directionless:true,confidence:lt2?.automatic?'automatic':'dated calibration',note:`Source: ${lt2?.source||'dated calibration'}. LT2 is never inferred from easy-run average heart rate.`}):coachIntelRetainedMetricRow({label:'LT2 · threshold HR',value:lt2?.value,unit:'bpm',note:`${lt2?.source||'No LT2 measurement'}. A retained LT2 is not new evidence.`}));
+ metricsRows.push(lt2History.length?coachIntelMetricRow({label:'LT2 · threshold HR',points:lt2History,asOf:key,unit:'bpm',digits:0,directionless:true,confidence:lt2?.automatic?'automatic':'dated calibration',note:`Source: ${lt2?.source||'dated calibration'}.`}):coachIntelRetainedMetricRow({label:'LT2 · threshold HR',value:lt2?.value,unit:'bpm',note:`${lt2?.source||'No LT2 measurement'}.`}));
  const paceHistory=coachIntelCalibrationHistory('pace',key);
- metricsRows.push(paceHistory.length?coachIntelMetricRow({label:'5 km reference pace',points:paceHistory,asOf:key,unit:'s/km',digits:0,lowerBetter:true,format:v=>pace(v),note:`Source: ${benchmark?.source||'dated calibration'}. This is a 5 km distance-specific reference, not an easy-run pace.`}):coachIntelRetainedMetricRow({label:'5 km reference pace',value:benchmark?.value,format:v=>pace(v),note:`${benchmark?.source||'No 5 km reference measurement'}. A held pace is not proof of a new benchmark.`}));
+ metricsRows.push(paceHistory.length?coachIntelMetricRow({label:'5 km reference pace',points:paceHistory,asOf:key,unit:'s/km',digits:0,lowerBetter:true,format:v=>pace(v),note:`Source: ${benchmark?.source||'dated calibration'}.`}):coachIntelRetainedMetricRow({label:'5 km reference pace',value:benchmark?.value,format:v=>pace(v),note:`${benchmark?.source||'No 5 km reference measurement'}.`}));
  const rpe=api.number(todayRun?.rpe),pain=api.number(todayRun?.pain),hrv=ready.hrv;
  const hrvContext=hrv?.ready&&Number.isFinite(hrv.rolling)&&Number.isFinite(hrv.baseline)?`Previous-night HRV rolling ${Math.round(hrv.rolling)} ms versus personal ${Math.round(hrv.baseline)} ms baseline.`:'Not enough recent HRV observations for a dependable personal comparison.';
  const last7=load.last7.km,prior7=load.previous7.km;
- const loadSentence=`${last7.toFixed(1)} km in the last 7 days versus ${prior7.toFixed(1)} km in the preceding 7 days${load.percent7!==null?` (${load.percent7>0?'+':''}${load.percent7.toFixed(0)}%)`:' (percentage change unavailable from zero baseline)'}. 28-day volume ${load.last28.km.toFixed(1)} km.`;
+ const loadSentence=`${last7.toFixed(1)} km in the last 7 days versus ${prior7.toFixed(1)} km in the preceding 7 days${load.percent7!==null?` (${load.percent7>0?'+':''}${load.percent7.toFixed(0)}%)`:''}. 28-day volume ${load.last28.km.toFixed(1)} km.`;
  const trailingRun=allRuns.filter(x=>x.date<key).sort((a,b)=>b.date.localeCompare(a.date))[0]||null;
  const trace=[];
  if(assessment){
-  for(const x of assessment.drivers.slice(0,4))trace.push({label:x.label,value:x.value,detail:x.detail,tone:x.tone});
+  for(const x of assessment.drivers.slice(0,4))trace.push({label:x.label,value:x.value,detail:x.label==='Aerobic efficiency'&&x.value==='Comparison pending'?'More comparable runs needed.':x.detail,tone:x.tone});
   if(assessment.components.length){
    const least=assessment.components[0];
-   trace.push({label:'Largest execution weakness',value:`${least.name}: ${least.score.toFixed(0)}/100`,detail:`Weighted ${least.weight.toFixed(0)}% in the *existing* execution score. ${least.detail}`,tone:least.score<80?'caution':'neutral'});
+   trace.push({label:'Execution detail',value:`${least.name}: ${least.score.toFixed(0)}/100`,detail:`${least.weight.toFixed(0)}% of execution score. ${least.detail}`,tone:least.score<80?'caution':'neutral'});
   }
  }else{
   trace.push({label:'Training exposure',value:`${last7.toFixed(1)} km / 7 days`,detail:`${load.last7.count} runs during the rolling week. ${loadSentence}`,tone:'neutral'});
-  if(trailingRun)trace.push({label:'Last completed run',value:`${fmtDate(trailingRun.date)} · ${Number(trailingRun.distanceKm).toFixed(1)} km`,detail:'Historical data inform today; this is not a run completed today.',tone:'neutral'});
+  if(trailingRun)trace.push({label:'Last completed run',value:`${fmtDate(trailingRun.date)} · ${Number(trailingRun.distanceKm).toFixed(1)} km`,detail:'Your latest recorded session.',tone:'neutral'});
   if(hrv?.ready)trace.push({label:'Readiness',value:ready.label,detail:todayReadinessExplanation(ready),tone:ready.label==='Normal'?'good':'caution'});
  }
  const hrvMissing=!(hrv?.ready),latestSource=latest?`${fmtDate(latest.date)} · ${latest.count} steady HR/pace observations (${latest.confidence} confidence)`:'no independent steady HR/pace estimate yet';
  const limitations=[...new Set([...(assessment?.limitations||[]),...(hrvMissing?['reliable recent HRV baseline']:[]),...(!latest?['qualified VO₂max series']:[]),...(lt1Now===null?['established LT1 breakpoint']:[])])];
- const verdict=programmePause?'Programme pause takes priority':injuryDay?'Rehabilitation criteria take priority':assessment?.verdict|| (plan&&plan.type!=='Rest'?'No completed planned session today — use current evidence':'Recovery day — review the signals');
+ const verdict=programmePause?'Programme pause takes priority':injuryDay?'Rehabilitation criteria take priority':assessment?.verdict|| (plan&&plan.type!=='Rest'?'Today’s training guidance':'Recovery day');
  const verdictTone=programmePause||injuryDay?'caution':assessment?.tone||'neutral';
  const raceHistory=(state.raceReadinessHistory||[]).filter(x=>x&&CORE.isIsoDate(x.date)&&x.date<key);
  const raceNow=Number(engine.pred),raceScenario=Number(engine.projection?.predictedTime),currentHist=api.seriesDelta([...raceHistory.map(x=>({date:x.date,value:x.current})),{date:key,value:raceNow}],key);
@@ -4929,20 +5062,20 @@ function coachIntelTodayHtml({todayRun,plan,engine,report,ready,priorityTitle,pr
  const dose=assessment?.dose,hasHrDose=dose&&dose.seconds>0&&dose.hrCoverage!==null;
  const doseText=hasHrDose?`Measured HR exposure: ${Math.round((dose.lowHr||0)/60)} min below LT1, ${Math.round((dose.moderateHr||0)/60)} min between thresholds, ${Math.round((dose.highHr||0)/60)} min above LT2, and ${Math.round((dose.unknownHr||0)/60)} min unknown. Classified HR coverage ${Math.round(dose.hrCoverage*100)}% (${dose.status}).`:'Second-by-second, threshold-classified HR exposure is not sufficiently available; no zone minutes are inferred.';
  return `<section class="coachIntelligencePanel" aria-label="Coach Intelligence v2">
-  <div class="ciTop"><div><small>COACH INTELLIGENCE · ${assessment?'POST-RUN':'DAILY'} EVIDENCE</small><h3>${esc(verdict)}</h3><p>${esc(decisionText)}</p></div><span class="ciTone ${verdictTone}">${assessment?`Execution ${assessment.score===null?'—':assessment.score+'/100'}`:'Daily review'}</span></div>
-  <div class="ciSectionHead"><div><small>01 · WHY</small><h4>What the signals actually say</h4></div><span>${esc(report.evidenceCoverage)}% model-component evidence</span></div>
+  <div class="ciTop"><div><small>COACH INTELLIGENCE · ${assessment?'POST-RUN':'DAILY'} EVIDENCE</small><h3>${esc(verdict)}</h3></div><span class="ciTone ${verdictTone}">${assessment?`Execution ${assessment.score===null?'—':assessment.score+'/100'}`:'Daily review'}</span></div>
+  <div class="ciSectionHead"><div><small>01 · WHY</small><h4>What your training says</h4></div><span>${esc(report.evidenceCoverage)}% model-component evidence</span></div>
   <div class="ciEvidenceGrid">${trace.map(x=>`<article class="ciFinding ${esc(x.tone||'neutral')}"><small>${esc(x.label)}</small><b>${esc(x.value)}</b><p>${esc(x.detail)}</p></article>`).join('')}</div>
   ${assessment?`<details class="ciAudit"><summary>Show full workout score &amp; physiological evidence</summary><p>${esc(details?.interpretation||'')} The execution score is a weighted prescription-adherence measure, not a direct physiological adaptation score. ${details?.capReason?esc(details.capReason):''}</p><div class="ciScoreRows">${componentRows||'<p>No score components available.</p>'}</div><div class="ciPathways">${assessment.pathways.map(x=>`<div><small>${esc(x.name)} signal</small><b>${x.signal===null?'—':(x.signal>0?'+':'')+x.signal.toFixed(2)}</b><p>${esc(x.interpretation||'Evidence insufficient')} · ${esc(x.confidence)} confidence</p></div>`).join('')}</div><p>${esc(doseText)}</p><p>${esc(`Effort ${rpe===null?'not entered':rpe+'/10'} · pain ${pain===null?'not entered':pain+'/10'}. Unknown pain and effort do not count as zero.`)}</p></details>`:''}
-  <div class="ciSectionHead"><div><small>02 · WHAT CHANGED</small><h4>Physiological metric audit</h4></div><span>Actual observed changes, not forced updates</span></div>
+  <div class="ciSectionHead"><div><small>02 · WHAT CHANGED</small><h4>Fitness & training metrics</h4></div><span>Latest values & changes</span></div>
   <div class="ciMetricGrid">${metricsRows.join('')}</div>
   <div class="ciSectionHead"><div><small>03 · RECOVERY COST</small><h4>Training load &amp; readiness</h4></div><span>${esc(ready.label)}</span></div>
   <div class="ciLoadGrid"><article><small>LAST 7 DAYS</small><b>${last7.toFixed(1)} km</b><span>${load.percent7!==null?`${load.percent7>0?'+':''}${load.percent7.toFixed(0)}% vs previous week`:'No prior-week distance baseline'}</span></article><article><small>LAST 28 DAYS</small><b>${load.last28.km.toFixed(1)} km</b><span>${load.last28.count} recorded runs</span></article><article><small>READINESS MODIFIER</small><b>${(ready.modifier*100).toFixed(1)}%</b><span>${esc(ready.label)} · ${esc(todayReadinessExplanation(ready))}</span></article></div>
-  <p class="ciEvidenceNote">${esc(hrvContext)} Weekly distance is training exposure, not a calibrated fatigue or injury-risk probability. ${assessment?.over?'The completed run exceeded the assigned distance; monitor subsequent recovery rather than treating extra distance as automatically productive.':''}</p>
-  <div class="ciSectionHead"><div><small>04 · GOAL PROGRESSION</small><h4>Marathon outlook — now vs future scenario</h4></div></div>
+  <p class="ciEvidenceNote">${esc(hrvContext)} ${assessment?.over?'Extra distance logged; prioritise recovery.':''}</p>
+  <div class="ciSectionHead"><div><small>04 · GOAL PROGRESSION</small><h4>Race outlook</h4></div></div>
   <div class="ciRaceGrid"><article><small>CURRENT ESTIMATED ABILITY</small><b>${esc(fmtEstimate(raceNow,Boolean(engine.currentModel?.provisional)))}</b><span>Change since last saved snapshot: ${trend(currentHist.priorDelta)}</span><p>Current model range: ${esc(fmtEstimate(Number(engine.currentModel?.rangeLow),Boolean(engine.currentModel?.provisional)))}–${esc(fmtEstimate(Number(engine.currentModel?.rangeHigh),Boolean(engine.currentModel?.provisional)))}</p></article><article><small>PROJECTED PROGRAMME SCENARIO</small><b>${esc(fmtEstimate(raceScenario,Boolean(engine.projectedModel?.provisional)))}</b><span>Change since last saved snapshot: ${trend(forecastHist.priorDelta)}</span><p>Future training assumptions: ${esc(Number(engine.projection?.completionAssumption)>0?Math.round(engine.projection.completionAssumption*100)+'% programme completion assumed':'not verified')}. Target probability: ${forecastPct!==null?forecastPct+'%':'not established'}.</p></article></div>
-  <p class="ciEvidenceNote">The programme scenario is a conditional future forecast, not today's running ability. The change shown compares existing stored daily race-readiness snapshots; it is not necessarily caused by a single run. ${esc(engine.projectedModel?.provisional?'The projection is provisional; numerical precision exceeds the evidence.':'Uncertainty remains even with a supported model.')}</p>
+  <p class="ciEvidenceNote">${engine.projectedModel?.provisional?'Provisional forecast · based on your current programme.':'Forecast based on your current programme.'}</p>
   <div class="ciSectionHead"><div><small>05 · ACTION</small><h4>What happens next &amp; why</h4></div></div>
-  <div class="ciAction"><b>${esc(priorityTitle)}</b><p>${esc(nextText)}</p>${(pain!==null&&pain>=3)?'<p>Logged pain limits progression: reassess symptoms before another demanding session.</p>':''}<p>Change the next workout only through the existing guarded plan/recovery engine; this report does not create a competing training prescription.</p></div>
+  <div class="ciAction"><b>${esc(priorityTitle)}</b><p>${esc(nextText)}</p>${(pain!==null&&pain>=3)?'<p>Logged pain limits progression: reassess symptoms before another demanding session.</p>':''}</div>
   <details class="ciAudit ciLimitations"><summary>Evidence provenance, missing inputs &amp; confidence</summary><p><b>Estimated VO₂max:</b> ${esc(latestSource)}. <b>LT1:</b> ${esc(lt1?.reason||'Not established')}. <b>Critical power:</b> ${esc(cp?.source||'Not available')}. <b>Threshold HR:</b> ${esc(lt2?.source||'Not available')}.</p><p><b>Missing or limited:</b> ${esc(limitations.length?limitations.join(', '):'No explicitly missing fields among the checked sources')}. The evidence coverage percentage is the existing race-model component support; it does NOT mean that an equivalent percentage of FIT sensor values exists.</p><p>Confidence is source-specific. Terrain, weather, sensor accuracy, hydration, illness and effort can influence HR/pace/power comparisons. The app does not directly import Garmin or Stryd wellness data, and must not pretend those measurements are available.</p></details>
  </section>`;
 }
@@ -4957,6 +5090,7 @@ function todayCoachOtherRunsToday(p){
 function consolidatedTodayCoachBriefing(p){
  const engine=coachEngine(),report=evidenceBasedCoach(engine),ast=report.athleteState,ready=readinessModel(),active=todayActiveInjury(),injuryDay=active.day,rehabSummary=todayRehabStatusSummary(active),todayRun=todayCoachRunForBriefing(p),postRun=Boolean(todayRun),programmePause=currentProgrammePause(),scheduledPause=upcomingProgrammePauses().find(x=>programmePauseStatus(x)==='scheduled')||null;
  const evidence=Math.round(clamp(Number(report.evidenceCoverage)||0,0,100)),remaining=raceTimeRemaining(),pain=ready.pain,todayPain=todayInjuryPainDisplay(active,pain),trajectory=todayCoachTrajectoryInsight(engine);
+ const injuryContext=trainingInjuryContext();
  const readinessDetail=todayReadinessExplanation(ready),painValue=Number.isFinite(todayPain.value)?`${todayPain.value.toFixed(0)}/10`:'—',painText=todayPain.text;
  const modeTitle=programmePause?'Programme paused':injuryDay&&rehabSummary?rehabSummary.date:p&&p.type!=='Rest'?p.type:'Recovery',modeText=programmePause?`${programmePauseReasonLabel(programmePause.reason)} · ${fmtDate(programmePause.startDate)}–${fmtDate(programmePause.endDate)}`:injuryDay&&rehabSummary?`Normal running estimate · ${rehabSummary.detail}`:p&&p.type!=='Rest'?`${Number(p.distance).toFixed(1)} km · ${p.purpose||'Complete as prescribed'}`:'No run scheduled · recovery is today’s training';
  let priorityTitle,priorityBullets,insights=[];
@@ -4966,11 +5100,11 @@ function consolidatedTodayCoachBriefing(p){
    const painScore=Number(todayRun.pain),ill=programmePause.reason==='illness';
    priorityTitle=Number.isFinite(painScore)&&painScore>=5?'Stop running and protect recovery':'Activity logged during the pause — do not add more';
    priorityBullets=[`${Number(todayRun.distanceKm).toFixed(2)} km ${todayRun.type||'run'} was logged while the programme pause is active.`,`The pause remains active; this activity is treated as extra load and does not trigger catch-up training.`,ill?'If illness symptoms were worsened by the run, extend recovery rather than forcing the planned return date.':'Resume the programme early first if you want future running to become prescribed training again.'];
-   insights=[{label:'PAUSE LOAD DEVIATION',title:`${Number(todayRun.distanceKm).toFixed(2)} km added inside a no-training window`,detail:'The activity is retained as real training evidence, but the coach does not pretend the paused prescription was completed. The return sequence remains conservative.',status:'warn'},{label:'PAUSE IMPACT',title:impact?`${impact.impactLabel} projected race impact`:`${risk.label} short-term fitness risk`,detail:impact?`${Number(impact.deltaSec||0)<5?'Most of the planned interruption is still expected to be absorbed by remaining preparation time.':`The stored planning estimate is about +${fmtTime(Number(impact.deltaSec)||0)} to expected finish time.`} This is a planning heuristic, not a medical or physiological guarantee.`:risk.text,status:risk.cls},{label:'WHAT HAPPENS NEXT',title:`Pause remains active through ${fmtDate(programmePause.endDate)}`,detail:`Controlled re-entry still uses ${profile.sessions} guarded session${profile.sessions===1?'':'s'}. End or extend the pause explicitly rather than using an ad-hoc run to change the plan.`,status:'neutral'}];
+   insights=[{label:'PAUSE LOAD DEVIATION',title:`${Number(todayRun.distanceKm).toFixed(2)} km added inside a no-training window`,detail:'The activity is retained as real training evidence, but the coach does not pretend the paused prescription was completed. The return sequence remains conservative.',status:'warn'},{label:'PAUSE IMPACT',title:impact?`${impact.impactLabel} projected race impact`:`${risk.label} short-term fitness risk`,detail:impact?`${Number(impact.deltaSec||0)<5?'Most of the planned interruption is still expected to be absorbed by remaining preparation time.':`The stored planning estimate is about +${fmtTime(Number(impact.deltaSec)||0)} to expected finish time.`}`:risk.text,status:risk.cls},{label:'WHAT HAPPENS NEXT',title:`Pause remains active through ${fmtDate(programmePause.endDate)}`,detail:`Controlled re-entry still uses ${profile.sessions} guarded session${profile.sessions===1?'':'s'}. End or extend the pause explicitly rather than using an ad-hoc run to change the plan.`,status:'neutral'}];
   }else{
    priorityTitle=programmePause.reason==='illness'?'Recover fully — the programme is deliberately paused':'Protect continuity — the programme is deliberately paused';
    priorityBullets=[`${programmePauseReasonLabel(programmePause.reason)} pause · ${remainingPause} day${remainingPause===1?'':'s'} remaining.`,`No missed workout will be stacked or chased later.`,`Controlled re-entry begins from ${fmtDate(resume)}${programmePause.reason==='illness'?'; extend the pause if you are not recovered.':'.'}`];
-   insights=[{label:'PAUSE IMPACT',title:impact?`${impact.impactLabel} projected race impact · ${Number(impact.pausedKm||impact.kmReduction||0).toFixed(1)} km in the pause window`:`${risk.label} short-term fitness risk`,detail:impact?`${Number(impact.deltaSec||0)<5?'The race-day effect is currently expected to be largely absorbed by the remaining preparation time.':`Expected programme finish-time effect is about +${fmtTime(Number(impact.deltaSec)||0)}.`} ${risk.text}`:risk.text,status:risk.cls},{label:'HOW THE PLAN IS PROTECTING YOU',title:`${profile.sessions} guarded re-entry session${profile.sessions===1?'':'s'} after the pause`,detail:'The app removes the unavailable sessions, does not move them into adjacent days, and temporarily reduces volume / hard running on return before restoring the normal phase structure.',status:'good'},{label:'WHAT TO DO NOW',title:programmePause.reason==='illness'?'Recovery is the training objective':'Do not compensate with hidden training',detail:programmePause.reason==='illness'?'Resume only when you are actually ready. If illness lasts longer than planned, extend the pause rather than forcing the re-entry date.':'If travel unexpectedly allows a run, keep it optional and easy unless you first end the pause and let the plan rebuild.',status:'neutral'}];
+   insights=[{label:'PAUSE IMPACT',title:impact?`${impact.impactLabel} projected race impact · ${Number(impact.pausedKm||impact.kmReduction||0).toFixed(1)} km in the pause window`:`${risk.label} short-term fitness risk`,detail:impact?`${Number(impact.deltaSec||0)<5?'The race-day effect is currently expected to be largely absorbed by the remaining preparation time.':`Expected programme finish-time effect is about +${fmtTime(Number(impact.deltaSec)||0)}.`} ${risk.text}`:risk.text,status:risk.cls},{label:'HOW THE PLAN IS PROTECTING YOU',title:`${profile.sessions} guarded re-entry session${profile.sessions===1?'':'s'} after the pause`,detail:'The plan includes a gradual return after your pause.',status:'good'},{label:'WHAT TO DO NOW',title:programmePause.reason==='illness'?'Recovery is the training objective':'Do not compensate with hidden training',detail:programmePause.reason==='illness'?'Resume only when you are actually ready. If illness lasts longer than planned, extend the pause rather than forcing the re-entry date.':'If travel unexpectedly allows a run, keep it optional and easy unless you first end the pause and let the plan rebuild.',status:'neutral'}];
   }
  }else if(postRun){
   const plan=todayRun.planId?state.plan.find(x=>x.id===todayRun.planId):(p&&p.type!=='Rest'?p:null),details=workoutScoreDetails(todayRun,plan),score=Number(details?.score),painScore=Number(todayRun.pain);
@@ -4982,18 +5116,18 @@ function consolidatedTodayCoachBriefing(p){
   else priorityTitle='Run logged — let the evidence settle';
   priorityBullets=[
    `${Number(todayRun.distanceKm).toFixed(2)} km logged${plan?` against ${Number(plan.distance).toFixed(1)} km planned`:''}${Number.isFinite(score)?` · execution ${Math.round(score)}/100`:''}.`,
-   details?.targetComparison?.needsReview?details.targetComparison.notice:(Number(todayRun.distanceKm)>Number(plan?.distance||Infinity)*1.08?'The run exceeded the planned volume, even if the measured physiological response was favourable.':'The physiological and execution evidence is evaluated below.'),
-   'The next-session decision stays subject to pain, recovery and the existing plan safeguards.'
+   details?.targetComparison?.needsReview?details.targetComparison.notice:(Number(todayRun.distanceKm)>Number(plan?.distance||Infinity)*1.08?'Extra distance adds recovery load.':null),
+   null
   ];
   insights=[todayCoachPostRunSessionInsight(todayRun,p),todayCoachPostRunLearningInsight(todayRun),todayCoachPostRunNextInsight(todayRun,trajectory)];
  }else if(injuryDay){
   priorityTitle='Complete rehabilitation before considering the run plan';
   priorityBullets=[`${injuryDay.title} is today’s primary training task.`,injuryDay.rule,p&&p.type!=='Rest'?`${p.type} should only be completed if rehabilitation criteria allow it.`:null];
-  const rehabInsight={label:'COACH OBSERVATION',title:'Rehabilitation evidence overrides performance progression today',detail:`The active rehabilitation plan is in control of today’s decision. Running targets only matter after the phase-specific criteria are satisfied.`,status:'warn'};
+  const rehabInsight={label:'COACH OBSERVATION',title:'Rehabilitation comes first today',detail:`Follow today’s rehab criteria before running.`,status:'warn'};
   insights=[rehabInsight,trajectory,todayCoachPreRunSuccessInsight(p,ready,report)];
  }else if(p&&p.type!=='Rest'){
   priorityTitle=`Execute ${p.type} as prescribed`;
-  priorityBullets=[p.purpose||'Deliver the intended training stimulus without adding unplanned load.',`Target ${Number(p.distance).toFixed(1)} km and stay inside the prescribed pace/power/HR guidance.`,ready.label!=='Normal'?`Readiness is ${ready.label.toLowerCase()}; respect the temporary recovery modifier.`:null];
+  priorityBullets=[p.purpose||'Deliver the intended training stimulus without adding unplanned load.',`Target ${Number(p.distance).toFixed(1)} km at the prescribed effort.`,ready.label!=='Normal'?`Readiness is ${ready.label.toLowerCase()}; keep the effort controlled.`:null];
   const otherRuns=todayCoachOtherRunsToday(p),other=otherRuns[0];
   let observation=other?{label:'COACH OBSERVATION',title:`${Number(other.distanceKm).toFixed(2)} km already logged today — the planned ${p.type} is still outstanding`,detail:`The logged ${other.type} was not matched to today’s planned session. Treat it as additional load rather than invisible mileage; do not automatically stack the full prescription if readiness, pain or total load would be compromised.`,status:'warn'}:ready.label!=='Normal'?{label:'COACH OBSERVATION',title:`Readiness is ${ready.label.toLowerCase()} today`,detail:`${readinessDetail}. The recovery signal takes precedence over proving fitness in this session.`,status:'warn'}:todayCoachExecutionInsight(report);
   const adaptation=todayCoachPreRunAdaptationInsight();
@@ -5001,7 +5135,7 @@ function consolidatedTodayCoachBriefing(p){
   insights=[observation,trajectory,todayCoachPreRunSuccessInsight(p,ready,report)];
  }else{
   priorityTitle='Recover deliberately';
-  priorityBullets=['No purposeful running session is scheduled today.','Do not add catch-up mileage.','Protect the next scheduled training exposure.'];
+  priorityBullets=['No run scheduled. Use today to recover.','Follow the next session as planned.'];
   insights=[todayCoachExecutionInsight(report),trajectory,todayCoachPreRunSuccessInsight(p,ready,report)];
  }
  if(!programmePause&&scheduledPause){
@@ -5026,7 +5160,7 @@ function consolidatedTodayCoachBriefing(p){
  <div class="todayStatusGrid seriousStatusGrid">
    <article class="todayStatusCard ${programmePause?'neutral':'training'}"><h4>${programmePause?'PROGRAMME STATUS':injuryDay?'ACTIVE REHAB':'TODAY’S FOCUS'}</h4><div class="statusRing">${todayPictogram(programmePause?'recovery':injuryDay?'rehab':p&&p.type!=='Rest'?'training':'recovery')}</div><div class="statusCopy"><strong>${esc(modeTitle)}</strong><p>${esc(modeText)}</p></div></article>
    <article class="todayStatusCard ${ready.label==='Normal'?'good':ready.label==='Restricted'?'caution':'neutral'}"><h4>READINESS</h4><div class="statusRing">${todayPictogram('readiness')}</div><div class="statusCopy"><strong>${esc(ready.label)}</strong><p>${esc(readinessDetail)}</p></div></article>
-   <article class="todayStatusCard ${!Number.isFinite(todayPain.value)?'neutral':todayPain.value>=3?'caution':'good'}"><h4>PAIN / INJURY</h4><div class="statusRing">${todayPictogram('pain')}</div><div class="statusCopy"><strong>${painValue}</strong><p>${esc(painText)}</p></div></article>
+   <article class="todayStatusCard ${!Number.isFinite(todayPain.value)?'neutral':todayPain.value>=3?'caution':'good'}"><h4>PAIN / INJURY</h4><div class="statusRing">${todayPictogram('pain')}</div><div class="statusCopy"><strong>${painValue}</strong><p>${esc(painText)}</p>${injuryContext.stale?`<details><summary>Update old injury status</summary><div class="buttonRow"><button type="button" class="secondary" data-training-injury="recovered">Recovered</button><button type="button" class="secondary" data-training-injury="active">Still limiting</button></div></details>`:''}</div></article>
  </div>
  ${todayRehabCard(active)}
  ${todayWorkoutCard(p,injuryDay)}
@@ -5106,13 +5240,13 @@ function planProgrammeHeaderHtml(){
  </section>`;
 }
 function planSelectedWeekHeaderHtml(w){
- const wd=weekData(w),current=currentWeek(),focus=planPhasePriority(w),pct=wd.planned>0?Math.max(0,wd.actual/wd.planned*100):0,weekStartDate=iso(weekStart(w)),weekEndDate=iso(addCalendarDays(weekEnd(w),-1));
+ const frequency=programmeFrequencySummary(w),wd=weekData(w),current=currentWeek(),focus=planPhasePriority(w),pct=wd.planned>0?Math.max(0,wd.actual/wd.planned*100):0,weekStartDate=iso(weekStart(w)),weekEndDate=iso(addCalendarDays(weekEnd(w),-1));
  const viewLabel=w===current?'Current week':w<current?'Past week':'Future week';
  const sessions=wd.plan.filter(p=>p.type!=='Rest'),qualitySet=['Intervals','Tempo','Fitness assessment','Hills','Fartlek','Threshold','Threshold intervals','VO₂max intervals','Race-pace intervals','Marathon-specific','Half-marathon-specific','Specific long run','Race rehearsal'],quality=sessions.filter(p=>qualitySet.includes(p.type)),long=sessions.filter(p=>['Long run','Specific long run','Race rehearsal','Progression'].includes(p.type));
  const longKm=sum(long.map(p=>Number(p.distance)||0)),longest=sessions.length?Math.max(...sessions.map(p=>Number(p.distance)||0)):0;
  const prev=weekData(Math.max(1,w-1)).planned,delta=w>1&&prev>0?(wd.planned/prev-1)*100:null;
  const deltaText=Number.isFinite(delta)?`${delta>=0?'+':''}${delta.toFixed(0)}% vs previous week`:'Opening week';
- return`<section class="planSelectedWeek planWeekOverview"><div class="selectedWeekTop"><div><small>${viewLabel.toUpperCase()}</small><h3>Week ${w} of ${weeks()} · ${esc(detailedPhase(w))}</h3><p>${esc(focus)}</p></div><span class="selectedWeekBadge">${fmtDate(weekStartDate)}–${fmtDate(weekEndDate)}</span></div><div class="weekOverviewMetrics"><span><b>${wd.planned.toFixed(1)} km</b><small>planned distance</small><em>${esc(deltaText)}</em></span><span><b>${sessions.length}</b><small>run sessions</small><em>${quality.length} quality / specific</em></span><span><b>${longest.toFixed(1)} km</b><small>longest session</small><em>${wd.planned>0?Math.round(longKm/wd.planned*100):0}% of weekly distance</em></span><span><b>${wd.actual.toFixed(1)} km</b><small>completed</small><em>${Math.round(pct)}% of plan</em></span></div></section>`;
+ return`<section class="planSelectedWeek planWeekOverview"><div class="selectedWeekTop"><div><small>${viewLabel.toUpperCase()}</small><h3>Week ${w} of ${weeks()} · ${esc(detailedPhase(w))}</h3><p>${esc(focus)}</p><p>${esc(frequency.weekLabel)}.${frequency.reason?' '+esc(frequency.reason):''}</p></div><span class="selectedWeekBadge">${fmtDate(weekStartDate)}–${fmtDate(weekEndDate)}</span></div><div class="weekOverviewMetrics"><span><b>${wd.planned.toFixed(1)} km</b><small>planned distance</small><em>${esc(deltaText)}</em></span><span><b>${sessions.length}</b><small>run sessions</small><em>${quality.length} quality / specific</em></span><span><b>${longest.toFixed(1)} km</b><small>longest session</small><em>${wd.planned>0?Math.round(longKm/wd.planned*100):0}% of weekly distance</em></span><span><b>${wd.actual.toFixed(1)} km</b><small>completed</small><em>${Math.round(pct)}% of plan</em></span></div></section>`;
 }
 function planProjectedChangeRows(r){
  return r.changes.map(x=>{const dc=Math.abs(x.nextDistance-x.distance)>=.05,pc=Math.abs(x.nextPace-x.pace)>=.5,pw=Math.abs(x.nextPower-x.power)>=1;if(!dc&&!pc&&!pw)return'';return`<div class="planProjectedRow"><div><b>${fmtDate(x.date)} · ${esc(x.type)}</b><small>Projected at next review</small></div><span>${dc?`${x.distance.toFixed(1)} → ${x.nextDistance.toFixed(1)} km`:'Distance held'}</span><span>${pc?`${pace(x.pace)} → ${pace(x.nextPace)}`:'Pace held'}</span><span>${pw?`${Math.round(x.power)} → ${Math.round(x.nextPower)} W`:'Power held'}</span></div>`}).filter(Boolean).join('');
@@ -6677,7 +6811,8 @@ let recoveryPainCache={key:null,value:null};
 function recoveryPainState(){
  const key=`${runtimeDomainRevisions.runs}|${iso(today())}`;
  if(recoveryPainCache.key===key&&recoveryPainCache.value)return recoveryPainCache.value;
- const recent=completedRuns().filter(r=>nullableNumber(r.pain)!==null).sort((a,b)=>b.date.localeCompare(a.date)).slice(0,5);
+ const since=iso(addCalendarDays(today(),-7));
+ const recent=completedRuns().filter(r=>r.date>=since&&nullableNumber(r.pain)!==null).sort((a,b)=>b.date.localeCompare(a.date)).slice(0,5);
  let value;
  if(!recent.length)value={count:0,average:null,max:null,status:'No pain data'};
  else{const vals=recent.map(r=>Number(r.pain)),average=avg(vals),max=Math.max(...vals);value={count:vals.length,average,max,status:max>=5?'Pain needs attention':max>=3?'Monitor pain':'No significant pain signal'}}
@@ -12542,7 +12677,14 @@ const pages=[['today','Today'],['plan','Plan'],['runs','Log'],['dashboard','Prog
 $('nav').innerHTML=pages.map((p,i)=>`<button data-page="${p[0]}" class="${i?'':'active'}">${p[1]}</button>`).join('');
 const pageNodes=new Map([...document.querySelectorAll('.page')].map(node=>[node.id,node]));
 const navButtons=new Map([...document.querySelectorAll('#nav button')].map(node=>[node.dataset.page,node]));
-document.body.onclick=e=>{if(e.target.id==='addShoeBtn'){openShoeForm();return}let sd=e.target.closest('[data-shoe-detail]');if(sd){openShoeDetail(sd.dataset.shoeDetail);return}let cps=e.target.closest('[data-choose-plan-shoe]');if(cps){choosePlanShoe(cps.dataset.choosePlanShoe);return}if(e.target.id==='addInjuryBtn'){openInjuryForm();return}let activate=e.target.closest('[data-activate-injury-plan]');if(activate){let id=activate.dataset.activateInjuryPlan,current=state.injuries.find(x=>x.id===state.activeInjuryPlanId),next=state.injuries.find(x=>x.id===id);if(next?.rehabArchivedAt){toast('Archived rehabilitation plans are read-only. Their history remains available for review.',true);return}if(next&&confirm(`Switch the active recovery plan from ${current?.location||'the current injury'} to ${next.location||'this injury'}? Only one plan can be followed at a time.`)){state.activeInjuryPlanId=id;save();renderInjury();toast('Active recovery plan switched.')}return;}let closeRehab=e.target.closest('[data-close-rehab-plan]');if(closeRehab){
+document.body.onclick=e=>{const injuryStatus=e.target.closest('[data-training-injury]');if(injuryStatus){
+ const injury=(state.injuries||[]).find(i=>i.id===state.activeInjuryPlanId);if(!injury)return;
+ const before=JSON.parse(JSON.stringify(state));
+ injury.trainingStatus=injuryStatus.dataset.trainingInjury;injury.trainingStatusUpdatedAt=new Date().toISOString();
+ injury.trainingStatusCheckStamp=injuryTrainingCheckStamp((injury.checkIns||[]).filter(c=>c.date<=iso(today())).sort((a,b)=>a.date.localeCompare(b.date)).at(-1));
+ if(!buildPlan()){state=before;renderAll();toast('The injury status could not be saved.',true);return}
+ invalidatePageRenderCache();renderAll();toast(injury.trainingStatus==='recovered'?'Recovered status saved. Your plan now follows your recent running.':'Current injury restriction saved. Update your rehab check-in.');return;
+}if(e.target.id==='addShoeBtn'){openShoeForm();return}let sd=e.target.closest('[data-shoe-detail]');if(sd){openShoeDetail(sd.dataset.shoeDetail);return}let cps=e.target.closest('[data-choose-plan-shoe]');if(cps){choosePlanShoe(cps.dataset.choosePlanShoe);return}if(e.target.id==='addInjuryBtn'){openInjuryForm();return}let activate=e.target.closest('[data-activate-injury-plan]');if(activate){let id=activate.dataset.activateInjuryPlan,current=state.injuries.find(x=>x.id===state.activeInjuryPlanId),next=state.injuries.find(x=>x.id===id);if(next?.rehabArchivedAt){toast('Archived rehabilitation plans are read-only. Their history remains available for review.',true);return}if(next&&confirm(`Switch the active recovery plan from ${current?.location||'the current injury'} to ${next.location||'this injury'}? Only one plan can be followed at a time.`)){state.activeInjuryPlanId=id;save();renderInjury();toast('Active recovery plan switched.')}return;}let closeRehab=e.target.closest('[data-close-rehab-plan]');if(closeRehab){
  const injury=state.injuries.find(x=>x.id===closeRehab.dataset.closeRehabPlan);if(!injury)return;
  let prediction=null;try{prediction=injuryPrediction(injury)}catch(err){recordDiagnostic('Close rehabilitation plan',err)}
  if(!prediction||prediction.stage!==INJURY_STAGES.length-1){toast('This rehabilitation plan can only be closed once it is in Phase 6.',true);return}
@@ -13046,7 +13188,7 @@ function initialiseApplication(){
 
   // Stored state has already been loaded and normalised above. Only regenerate
   // the programme if the persisted programme is genuinely absent.
-  if(!Array.isArray(state.plan)||!state.plan.length||Number(state.planEngineVersion)!==PLAN_ENGINE_VERSION||arcTrainingReviewDue()){
+  if(!Array.isArray(state.plan)||!state.plan.length||Number(state.planEngineVersion)!==PLAN_ENGINE_VERSION||capacityReviewDue()||arcTrainingReviewDue()){
    startupLoaderStatus(Number(state.planEngineVersion)!==PLAN_ENGINE_VERSION?'Updating capacity-aware running plan…':'Loading running plan…');
    buildPlan();
   }

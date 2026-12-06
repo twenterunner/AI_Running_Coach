@@ -1,7 +1,7 @@
-// AI Running Coach v15.8.6 · build 51860
+// AI Running Coach v15.9.5 · build 51950
 'use strict';
 
-const BUILD = 51860;
+const BUILD = 51950;
 const CACHE_PREFIX = 'arc-v';
 
 self.addEventListener('install', () => {

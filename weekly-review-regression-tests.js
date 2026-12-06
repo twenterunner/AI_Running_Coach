@@ -48,7 +48,7 @@ const functionNames = [
   'painAdjustment', 'compatibleRunType', 'matchingRun', 'fmtTime', 'pace',
   'weeklyReviewData', 'planAdaptationLabels', 'planAdaptPercent', 'planAdaptFactor', 'planAdaptAmountClass',
   'loadReviewBreakdownHtml', 'planAdaptationAmountHtml', 'planProjectedChangeRows', 'weeklyReviewHtml',
-  'planSelectedWeekHeaderHtml', 'todayWeekCard', 'progressAdaptationHomeHtml', 'renderPlan',
+  'programmeFrequencySummary', 'planSelectedWeekHeaderHtml', 'todayWeekCard', 'progressAdaptationHomeHtml', 'renderPlan',
   'programmePauseDays', 'programmePauseReasonLabel', 'programmePauseReentryProfile', 'programmePauseHasEvidence',
   'programmePauseRestItem', 'programmePauseReentryItem', 'programmePauseReentryBelongsTo', 'applyProgrammePausesToPlan'
 ];

@@ -1,0 +1,18 @@
+AI RUNNING COACH v15.9.5 — BUILD 51950
+FLAT CHANGED-FILES UPLOAD
+
+1. Extract this ZIP. Its files are all at the root.
+2. In your existing AI_Running_Coach repository, use Add file > Upload files.
+3. Upload the extracted files into the repository root, replacing matching files.
+4. Commit to the branch used for GitHub Pages and wait for its deployment.
+5. Close/reopen or reload the installed app. Check v15.9.5 / build 51950.
+6. Eligible future sessions automatically regenerate with plan engine 10.
+7. In Plan, check the selected week's session count, longest-session share and
+   distributed distances. There is no opening On-ramp badge.
+
+Keep all unchanged files. Uploading the ZIP itself does not install its contents.
+A Settings backup before any manual upload is prudent. Do not clear browser data.
+This package does not change storage keys or erase completed running history.
+The package has been prepared and tested; the live app has not been deployed.
+
+See RELEASE_NOTES_v15.9.5.md for behavior, limits and validation details.
