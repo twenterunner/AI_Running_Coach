@@ -1,0 +1,17 @@
+AI RUNNING COACH v15.9.6 — BUILD 51960
+FLAT CHANGED-FILES UPLOAD
+
+1. Extract this ZIP; all files are at its root.
+2. In your existing AI_Running_Coach repository, choose Add file > Upload files.
+3. Upload the extracted files directly into the repository root, replacing matches.
+4. Commit to the branch used for GitHub Pages and wait for deployment.
+5. Close/reopen or reload the app and check v15.9.6 / build 51960.
+6. Eligible future workouts automatically rebuild using plan engine 11.
+7. On Progress, check Planned peak, Requested and Longest completed separately.
+   The gold horizontal line is the requested target. The blue line is the actual
+   scheduled progression. A shortfall must have an explanation below the legend.
+
+Keep unchanged repository files. Uploading the ZIP itself does not install it.
+Do not clear browser data: your running history is stored on the device.
+Completed and protected sessions are retained; they are not retroactively changed.
+See RELEASE_NOTES_v15.9.6.md for the reproduced settings, validation and limits.

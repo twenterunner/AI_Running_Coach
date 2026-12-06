@@ -5,8 +5,8 @@
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
   'use strict';
 
-  const VERSION = '15.9.5';
-  const BUILD = 51950;
+  const VERSION = '15.9.6';
+  const BUILD = 51960;
   const SCHEMA = 10400;
   const PRIMARY_STORAGE_KEY = 'arc_v10400_web';
   const MIRROR_STORAGE_KEY = 'arc_v10400_mirror';
@@ -347,7 +347,7 @@ const diagnostics=[];
 function recordDiagnostic(source,error){const message=error?.stack||error?.message||String(error);diagnostics.unshift({time:new Date().toLocaleString(),source,message});if(diagnostics.length>20)diagnostics.length=20;console.error(source,error);renderDiagnostics();}
 function renderDiagnostics(){const box=$('diagnosticsContent');if(!box)return;box.innerHTML=diagnostics.length?diagnostics.map(x=>`<div class="diagnosticItem"><b>${esc(x.time)} · ${esc(x.source)}</b><pre>${esc(x.message)}</pre></div>`).join(''):'<p class="muted">No JavaScript errors have been recorded in this session.</p>';}
 window.addEventListener('error',e=>recordDiagnostic('Window error',e.error||e.message));window.addEventListener('unhandledrejection',e=>recordDiagnostic('Unhandled promise rejection',e.reason));
-const PLAN_ENGINE_VERSION=10;
+const PLAN_ENGINE_VERSION=11;
 const FIVE_DAY_TEMPLATE=[['Monday',false,'Easy'],['Tuesday',true,'Intervals'],['Wednesday',true,'Easy'],['Thursday',true,'Tempo'],['Friday',false,'Easy'],['Saturday',true,'Easy'],['Sunday',true,'Long run']];
 const RACE_PROFILES=[
  {key:'5k',label:'5K',maxDistance:7.5,currentWeekly:18,peakLong:12,maxWeekly:32,growth:.07,taperDays:7,days:[['Monday',false,'Easy'],['Tuesday',true,'Intervals'],['Wednesday',true,'Easy'],['Thursday',false,'Easy'],['Friday',false,'Easy'],['Saturday',true,'Tempo'],['Sunday',true,'Long run']]},
@@ -2942,6 +2942,42 @@ function validateWorkout(workout){
  if(baseType(workout.type)==='Fitness assessment'&&Number(workout.assessmentDistance)<=0)errors.push('Assessment distance is missing.');
  return{valid:errors.length===0,errors};
 }
+function longRunPlanStatus(plan=state.plan){
+ const requested=Math.max(0,Number(state.setup.peakLong)||0);
+ const longRows=(plan||[]).filter(p=>LONG_SESSION_TYPES.has(p.type)&&Number(p.distance)>0);
+ const peakRow=longRows.slice().sort((a,b)=>Number(b.distance)-Number(a.distance)||String(a.date).localeCompare(String(b.date)))[0];
+ const planned=peakRow?Number(peakRow.distance):0;
+ const completed=Math.max(0,...completedRuns().map(r=>Number(r.distanceKm)||0));
+ const days=Math.max(1,state.days.filter(d=>d[1]).length),peakShare=longRunShareLimit(days,'Peak');
+ const requiredWeekly=requested>0?Math.ceil(requested/peakShare*10-1e-8)/10:0;
+ const totals=new Map();for(const p of plan||[])if(!['Rest','Race Day'].includes(p.type))totals.set(p.week,(totals.get(p.week)||0)+(Number(p.distance)||0));
+ const plannedWeekly=Math.max(0,...totals.values()),hasPlan=(plan||[]).length>0,hasGap=hasPlan&&requested>planned+.11;
+ const reasons=[];
+ if(hasGap){
+  if(Number(state.setup.maxWeekly)+.11<requiredWeekly)reasons.push(`the ${Number(state.setup.maxWeekly).toFixed(1)} km weekly maximum`);
+  else if(plannedWeekly+.11<requiredWeekly)reasons.push(`available weekly mileage and ${(Number(state.setup.growth)*100).toFixed(0)}% growth`);
+  const anchor=state.setup.adaptive!==false?currentWeek():1,capacity=startingCapacityProfile(state.setup.adaptive!==false?iso(today()):state.setup.planStart,true);
+  const projection=longRunProjection(Math.max(anchor,weeks()-Math.ceil(state.setup.taperDays/7)),anchor,capacity.longest);
+  if(projection.distance+.11<requested)reasons.push('long-run progression and the time before taper');
+  if((state.programPauses||[]).some(p=>!p.cancelledAt&&p.endDate>=iso(today())))reasons.push('programme pauses and return-to-running reductions');
+  if(!reasons.length)reasons.push('session progression, recovery or protected workouts');
+ }
+ const message=!hasPlan?'Build the plan to see whether the requested peak is scheduled.':hasGap?
+  `Requested ${requested.toFixed(1)} km; planned peak ${planned.toFixed(1)} km. Limited by ${reasons.join('; ')}. Under this allocation, ${requested.toFixed(1)} km needs about ${requiredWeekly.toFixed(1)} km in its supporting week; the plan peaks at ${plannedWeekly.toFixed(1)} km/week. The requested target is a reference line, not a scheduled workout.`:
+  `Requested ${requested.toFixed(1)} km; planned peak ${planned.toFixed(1)} km${peakRow?' in week '+peakRow.week:''}. Future distances remain projections and are reviewed against completed training.`;
+ return{requested,planned,completed,hasPlan,hasGap,requiredWeekly,plannedWeekly,peakWeek:peakRow?.week||null,peakShare,reasons,message};
+}
+function longRunSummaryHtml(status=longRunPlanStatus()){
+ return `<span class="chartSummaryLabel">Planned peak</span><strong>${status.planned.toFixed(1)} km</strong><span class="chartSummaryLabel">Requested ${status.requested.toFixed(1)} km</span><span class="chartSummaryLabel">Longest completed ${status.completed.toFixed(1)} km</span>`;
+}
+function longRunChartModel(){
+ const status=longRunPlanStatus(),rows=programmePauseLongRunSeries(),bands=programmePauseChartBands(),hasPause=bands.length>0;
+ const completed=weeklyCompletedLongs();
+ const series=hasPause?[{label:'Baseline long run',data:rows.map(x=>x.baseline),color:'#78909c',dashed:true,points:false},{label:'Pause-adapted long run',data:rows.map(x=>x.adapted),color:'#67a7ff',dashed:true,points:false}]:[{label:'Planned long run',data:rows.map(x=>x.adapted),color:'#67a7ff',dashed:true,points:false}];
+ series.push({label:'Longest completed run',data:completed,color:'#79d69b'});
+ if(status.requested>0)series.push({label:`Requested peak ${status.requested.toFixed(1)} km`,data:[status.requested],color:'#efc36a',dashed:true,points:false,horizontal:true});
+ return{status,series,labels:Array.from({length:weeks()},(_,i)=>`W${i+1}`),bands,notice:status.message+(hasPause?' Pause weeks are gaps; the baseline is shown separately.':'')};
+}
 function validatePlan(plan=state.plan){
  const issues=[],ids=new Set();
  (plan||[]).forEach((p,i)=>{
@@ -2955,8 +2991,8 @@ function validatePlan(plan=state.plan){
   if(p.type!=='Rest'&&p.type!=='Race Day'&&(!p.zone||![p.zone.pace,p.zone.hr,p.zone.power].every(Number.isFinite)))issues.push({severity:'error',id:p.id,message:'Training targets are missing or invalid.'});
  });
  CORE.validatePlanInvariants(plan,state.setup).forEach(error=>issues.push({severity:'error',id:error.field,message:error.message}));
- const requestedPeak=Number(state.setup.peakLong)||0,plannedPeak=Math.max(0,...(plan||[]).filter(p=>LONG_SESSION_TYPES.has(p.type)).map(p=>Number(p.distance)||0));
- if(requestedPeak>0&&plannedPeak+.11<requestedPeak)issues.push({severity:'warning',id:'peakLong',message:`Configured peak long run: ${requestedPeak.toFixed(1)} km; current plan reaches ${plannedPeak.toFixed(1)} km. Remaining time, session progression or weekly-distance limits prevent the full target.`});
+ const longStatus=longRunPlanStatus(plan);
+ if(longStatus.hasGap)issues.push({severity:'warning',id:'peakLong',message:longStatus.message});
  const errors=issues.filter(x=>x.severity==='error').length,warnings=issues.length-errors;
  const score=Math.max(0,100-errors*8-warnings*2);
  return{checked:(plan||[]).length,issues,errors,warnings,score,valid:errors===0};
@@ -3136,6 +3172,17 @@ function extendProgrammePause(id){
 }
 function bindProgrammePauseControls(){document.querySelectorAll('#plan [data-pause-action]').forEach(btn=>btn.onclick=()=>{const a=btn.dataset.pauseAction;if(a==='new')openProgrammePauseDialog();else if(a==='resume')resumeProgrammeEarly();else if(a==='extend')extendProgrammePause(btn.dataset.pauseId);else if(a==='cancel')cancelScheduledProgrammePause(btn.dataset.pauseId)})}
 
+// Race-specific allocation ceilings are planning policies, not universal safety
+// thresholds. A marathon peak can need more than the ordinary easy-week share.
+function longRunShareLimit(runDays,phaseName='Foundation',raceDistance=state.setup.raceDistance){
+ const count=Math.max(1,Math.min(7,Number(runDays)||1));
+ const standard={1:1,2:.55,3:.45,4:.38,5:.32,6:.29,7:.27};
+ if(!['marathon','50k','75k','100k'].includes(raceProfile(raceDistance).key))return standard[count];
+ const base={1:1,2:.60,3:.50,4:.42,5:.38,6:.34,7:.30};
+ const endurance={1:1,2:.60,3:.52,4:.46,5:.42,6:.38,7:.34};
+ const specific={1:1,2:.60,3:.55,4:.50,5:.45,6:.40,7:.36};
+ return(['Specific','Peak'].includes(phaseName)?specific:phaseName==='Endurance'?endurance:base)[count];
+}
 // Allocate the whole week together. These frequency-dependent shares are coaching
 // policies, not universal physiological thresholds. Never increase the weekly budget
 // to accommodate a long-run target; report an unsupported peak instead.
@@ -3196,7 +3243,7 @@ function balancedWeekAllocation(training,assignments,budget,envelope,w){
  }
  // Structural workout caps can leave some budget unused. Apply the long-run
  // share to the distance actually allocated as well as to the requested budget.
- const longRow=longDay&&rows.find(r=>r.date===longDay.date),share=({1:1,2:.55,3:.45,4:.38,5:.32,6:.29,7:.27})[rows.length]||.32;
+ const longRow=longDay&&rows.find(r=>r.date===longDay.date),share=Math.min(envelope.longShareLimit||1,longRunShareLimit(rows.length,envelope.detailedPhase||detailedPhase(w)));
  if(longRow&&share<1){const support=sum(rows.filter(r=>r!==longRow).map(r=>r.km));longRow.km=Math.min(longRow.km,Math.floor((support*share/(1-share)+1e-8)*10)/10);}
  return new Map(rows.map(r=>[r.date,r.km]));
 }
@@ -3252,7 +3299,10 @@ function buildPlan(){
    // Race distance stays outside the ordinary weekly training budget.
    let trainingBudget=isRaceWeek?Math.min(18,Math.max(8,base*.32)):base;
    const supportedDays=Math.min(training.length,Math.max(1,Math.floor((trainingBudget+.001)/2.5)));
-   const longShare=({1:1,2:.55,3:.45,4:.38,5:.32,6:.29,7:.27})[supportedDays]||.32;
+   const longShare=longRunShareLimit(supportedDays,dp);
+   // An easier opening prescription does not erase current demonstrated capacity.
+   // Seed the rolling ceiling at the anchor; future projections are still conditional.
+   if(w===anchorWeek)projectedLongHistory.push({date:iso(addCalendarDays(weekStart(w),-1)),distance:startCapacity.longest,capacityBaseline:true});
    const priorLongs=projectedLongHistory.filter(p=>(weekStart(w)-dte(p.date))/DAY<=30).map(p=>p.distance);
    const progressionCeiling=priorLongs.length?Math.max(...priorLongs)*1.10:long;
    const longDistance=hasLong?Math.min(long,trainingBudget*longShare,progressionCeiling,Math.max(1,trainingBudget-2*(supportedDays-1))):0;
@@ -3270,6 +3320,7 @@ function buildPlan(){
    if(committedHard>=(supportedDays>=6&&trainingBudget>=50?2:1))for(const x of remainingTraining){const type=assignments.get(x.date);if(isQualitySessionType(type))assignments.set(x.date,'Easy');else if(['Specific long run','Race rehearsal','Progression'].includes(type))assignments.set(x.date,'Long run');}
    const remainingDays=Math.min(remainingTraining.length,Math.max(1,Math.floor((remainingBudget+.001)/2.5)));
    const remainingEnvelope=capacityEnvelopeForWeek(relativeWeek+1,remainingBudget,longDistance||long,{...startCapacity,enabledDays:remainingDays});
+   remainingEnvelope.longShareLimit=longShare;remainingEnvelope.detailedPhase=dp;
    const allocation=balancedWeekAllocation(remainingTraining,assignments,remainingBudget,remainingEnvelope,relativeWeek+1);
    envelope=remainingEnvelope;
 
@@ -3844,7 +3895,7 @@ function planSettingsProfile(c){
  const weekTotals=[];for(let w=currentWeek();w<=weeks();w++){const km=sum(state.plan.filter(p=>p.week===w&&p.type!=='Rest').map(p=>Number(p.distance)||0));if(km>0)weekTotals.push(km)}
  const plannedPeak=weekTotals.length?Math.max(...weekTotals):Number(state.setup.maxWeekly)||0;
  const currentWeekly=Math.max(1,Number(state.setup.currentWeekly)||1);
- const peakLong=Math.max(0,Number(state.setup.peakLong)||0);
+ const peakLong=Math.max(0,...state.plan.filter(p=>LONG_SESSION_TYPES.has(p.type)).map(p=>Number(p.distance)||0));
  const volumeScore=clamp((plannedPeak-30)/35*100,0,100); // <30 limited; ~65 km strongly supportive in recreational cohorts
  const longScore=clamp((peakLong-22)/10*100,0,100);      // <25 km weak; 30–32+ km strongly supportive
  const frequencyScore=clamp((enabledDays-3)/2*100,0,100); // 3 days workable, 5+ distributes load better
@@ -4012,7 +4063,7 @@ function componentEvidence(c,item){
   const benchmark=calibrationBenchmarkOn(),record=calibrationFor('pace');
   facts.push(`Active pace benchmark: ${benchmark.distance.toFixed(1)} km in ${fmtTime(benchmark.time)} · ${benchmark.source}${record?.measuredOn?` · measured ${fmtDate(record.measuredOn)}`:' · measurement date unknown'}`);
   facts.push(`Benchmark Riegel estimate: ${fmtTime(c.riegel)} versus target ${fmtTime(state.setup.targetTime)}`);
- }else if(name==='Endurance')facts.push(`Longest verified completed run: ${c.completedLongest.toFixed(1)} km`,`Planned peak long run: ${Number(state.setup.peakLong).toFixed(1)} km`);
+ }else if(name==='Endurance')facts.push(`Longest verified completed run: ${c.completedLongest.toFixed(1)} km`,`Requested peak long run: ${Number(state.setup.peakLong).toFixed(1)} km`);
  else if(name==='Adherence')facts.push(`Completed distance: ${c.actual.toFixed(1)} km`,`Due planned distance: ${c.plannedKm.toFixed(1)} km`);
  else if(name==='Consistency')facts.push(`Completed due sessions: ${c.matched}`,`Due sessions: ${c.opportunities}`);
  else if(name==='Volume progression'){
@@ -4222,7 +4273,7 @@ function renderDashboard(){
  let afd=adaptiveFactorDetails(cw);
  $('kpis').innerHTML=kpi('Time until race',remaining.label,'Remaining')+kpi('Programme completion',`${Math.round(programmeCompletion)}%`,'Elapsed on timeline');
  $('weeklyDistanceSummary').innerHTML=`<span class="chartSummaryLabel">This week</span><strong>${wd.actual.toFixed(1)} / ${wd.planned.toFixed(1)} km</strong>`;
- $('longRunSummary').innerHTML=`<span class="chartSummaryLabel">Longest verified</span><strong>${c.completedLongest.toFixed(1)} / ${Number(state.setup.peakLong).toFixed(1)} km</strong>`;
+ $('longRunSummary').innerHTML=longRunSummaryHtml();
  const trendHistory=(state.predictionHistory||[]).filter(x=>Number.isFinite(Number(x.seconds))&&x.date<=iso(today())).slice().sort((a,b)=>a.date.localeCompare(b.date));
  const startPrediction=Number(state.programStartPrediction)||initialProgrammePrediction(state.setup)||pred;
  const targetTime=Number(state.setup.targetTime);
@@ -4463,14 +4514,9 @@ function drawDashboardCharts(){
  const volumeSeries=hasPause?[{label:'Baseline plan',data:arr.map(x=>x.baselinePlannedForChart),color:'#78909C',dashed:true,points:false},{label:'Pause-adapted plan',data:adaptedWeek,color:'#4CC9F0',dashed:true,points:false},{label:'Completed km',data:completedWeekDistance,color:'#79D69B'}]:[{label:'Planned km',data:arr.map(x=>x.plannedForChart),color:'#4CC9F0',dashed:true,points:false},{label:'Completed km',data:completedWeekDistance,color:'#79D69B'}];
  drawProgressLine($('volumeChart'),volumeSeries,{empty:'No weekly distance data yet',labels:weekLabels,area:false});
  renderProgressSvgChart($('volumeChart'),volumeSeries,{min:0,labels:weekLabels});
- let longRows=programmePauseLongRunSeries(),plannedLong=longRows.map(x=>x.adapted),baselineLong=longRows.map(x=>x.baseline);
- let completedLong=Array.from({length:weeks()},(_,i)=>{
-   let r=trainingWeekRuns(i+1).filter(x=>['Long run','Specific long run','Race rehearsal'].includes(x.type));
-   return r.length?Math.max(...r.map(x=>x.distanceKm)):null;
- });
- const longSeries=hasPause?[{label:'Baseline long run',data:baselineLong,color:'#78909C',dashed:true,points:false},{label:'Pause-adapted long run',data:plannedLong,color:'#4CC9F0',dashed:true,points:false},{label:'Completed long run',data:completedLong,color:'#79D69B'}]:[{label:'Planned long run',data:plannedLong,color:'#4CC9F0',dashed:true,points:false},{label:'Completed long run',data:completedLong,color:'#79D69B'}];
- drawProgressLine($('longRunChart'),longSeries,{min:0,max:Math.max(state.setup.peakLong*1.12,10),empty:'Log a long run to show completed progression',labels:weekLabels});
- renderProgressSvgChart($('longRunChart'),longSeries,{min:0,max:Math.max(state.setup.peakLong*1.12,10),labels:weekLabels});
+ const longChart=longRunChartModel();
+ drawProgressLine($('longRunChart'),longChart.series,{min:0,max:Math.max(longChart.status.requested*1.12,longChart.status.planned*1.12,longChart.status.completed*1.12,10),empty:'Log a run to show completed progression',labels:longChart.labels});
+ renderProgressSvgChart($('longRunChart'),longChart.series,{min:0,max:Math.max(longChart.status.requested*1.12,longChart.status.planned*1.12,longChart.status.completed*1.12,10),labels:longChart.labels});
 
  const targetTime=Number(state.setup.targetTime),raceDaily=raceReadinessDailySeries();
  const allSec=[...raceDaily.current,...raceDaily.expected,targetTime].filter(Number.isFinite),raceScale=tightTimeChartBounds(allSec);
@@ -6788,10 +6834,12 @@ function renderSettings(){
   {title:'Goal event',eyebrow:'ENTERED BY ATHLETE',fields:[['planStart','Plan start','date'],['raceDate','Race date','date'],['raceName','Race name','text'],['raceDistance','Race distance','number',1,200,'km'],['targetTime','Target time','time']]},
   {title:'Current training volume',eyebrow:'ENTERED BY ATHLETE',fields:[['currentWeekly','Current weekly distance','number',0,250,'km/week'],['currentLongest','Current longest run','number',0,200,'km']]},
   {title:'Shoe fit context',eyebrow:'ENTERED BY ATHLETE',fields:[['footMechanics','Foot mechanics / pronation','select',null,null,null,[['unknown','Not sure'],['neutral','Neutral'],['pronation','Pronates / overpronates'],['supination','Supinates / underpronates']]]]},
-  {title:'Plan limits',eyebrow:'PROGRAMME CONSTRAINTS',fields:[['maxWeekly','Maximum weekly distance','number',1,400,'km/week'],['growth','Maximum weekly growth','percent',1,30,'%'],['peakLong','Peak long run','number',1,200,'km'],['taperDays','Taper duration','number',0,42,'days']]}
+  {title:'Plan limits',eyebrow:'PROGRAMME CONSTRAINTS',fields:[['maxWeekly','Maximum weekly distance','number',1,400,'km/week'],['growth','Maximum weekly growth','percent',1,30,'%'],['peakLong','Requested peak long run','number',1,200,'km'],['taperDays','Taper duration','number',0,42,'days']]}
  ];
  const fieldHtml=d=>{let v=state.setup[d[0]];if(d[2]==='time')v=fmtTime(v);if(d[2]==='percent')v=Math.round(v*100);if(d[2]==='select'){const options=d[6]||[];return`<div class="field settingsField"><label>${d[1]}</label><div class="settingsInputWrap"><select data-setting="${d[0]}" data-type="select">${options.map(o=>`<option value="${o[0]}" ${(v||(d[0]==='shoeRotationPriority'?'purchase-spacing':'unknown'))===o[0]?'selected':''}>${o[1]}</option>`).join('')}</select></div><small class="muted">Used only by the Shoes equipment/purchase engine.</small></div>`}const type=d[2]==='date'?'date':d[2]==='number'||d[2]==='percent'?'number':'text';const bounds=d[3]!==undefined?`min="${d[3]}" max="${d[4]}" step="${d[3]<1?'.1':'1'}"`:'';return`<div class="field settingsField"><label>${d[1]}</label><div class="settingsInputWrap"><input data-setting="${d[0]}" data-type="${d[2]}" type="${type}" ${bounds} value="${esc(v)}">${d[5]?`<span>${d[5]}</span>`:''}</div></div>`};
  $('settingsGrid').innerHTML=autoFitnessSummaryHtml()+calibrationReviewCardHtml('settings')+groups.map(g=>`<section class="settingsGroup"><div class="settingsGroupHead"><small>${g.eyebrow}</small><h4>${g.title}</h4></div><div class="formGrid">${g.fields.map(fieldHtml).join('')}</div></section>`).join('');
+ const peakStatus=longRunPlanStatus();
+ $('settingsGrid').insertAdjacentHTML('beforeend',`<section class="settingsGroup"><div class="settingsGroupHead"><small>CURRENT SAVED PLAN</small><h4>Long-run target check</h4></div><p>${esc(peakStatus.message)}</p><p class="muted compact">The peak field is a requested goal. The generated plan also respects weekly mileage, progression, recovery and taper.</p></section>`);
  let raceDistanceInput=document.querySelector('[data-setting="raceDistance"]');
  const inputSetup=()=>{let x={...state.setup};document.querySelectorAll('[data-setting]').forEach(el=>{let v=el.value,t=el.dataset.type;if(t==='number')v=Number(v);if(t==='time')v=parseTime(v);if(t==='percent')v=Number(v)/100;x[el.dataset.setting]=v});return x};
  const showRecommendedDate=()=>{let r=recommendedRaceDate(inputSetup()),box=$('raceDateRecommendation');if(box)box.innerHTML=`<b>Model-recommended race date: ${fmtDate(r.date)}</b><p class="muted compact">${r.totalWeeks} weeks total: ${r.requiredBuildWeeks.toFixed(1)} estimated build weeks, ${r.taperWeeks.toFixed(1)} taper weeks and an ideal-scenario buffer.</p><button id="recommendRaceDate" type="button" class="secondary">Use this date</button>`;let btn=$('recommendRaceDate');if(btn)btn.onclick=()=>{let dateInput=document.querySelector('[data-setting="raceDate"]');if(dateInput)dateInput.value=r.date;toast(`Recommended race date applied: ${fmtDate(r.date)}.`)};return r};
@@ -8780,10 +8828,9 @@ function renderProgressChartsStandalone(){
   progressSvgIntoMount('volumeChartMount',series,{nonNegative:true,labels:weekLabels,bands,notice:hasPause?'Shaded weeks are programme-pause windows. Baseline stays visible; the adapted line shows the protected reduction and re-entry.':'',aria:'Weekly planned and completed distance',empty:'No weekly distance data yet.'});
  }catch(err){recordDiagnostic('Progress weekly distance chart',err)}
  try{
-  const labels=Array.from({length:weeks()},(_,i)=>`W${i+1}`),bands=programmePauseChartBands(),hasPause=bands.length>0,longRows=programmePauseLongRunSeries();
-  const completed=Array.from({length:weeks()},(_,i)=>{const runs=trainingWeekRuns(i+1).filter(x=>['Long run','Specific long run','Race rehearsal'].includes(x.type));return runs.length?Math.max(...runs.map(x=>Number(x.distanceKm)||0)):null});
-  const series=hasPause?[{label:'Baseline long run',data:longRows.map(x=>x.baseline),color:'#78909c',dashed:true,points:false},{label:'Pause-adapted long run',data:longRows.map(x=>x.adapted),color:'#67a7ff',dashed:true,points:false},{label:'Completed long run',data:completed,color:'#79d69b'}]:[{label:'Planned long run',data:longRows.map(x=>x.adapted),color:'#67a7ff',dashed:true,points:false},{label:'Completed long run',data:completed,color:'#79d69b'}];
-  progressSvgIntoMount('longRunChartMount',series,{nonNegative:true,labels,bands,notice:hasPause?'Pause weeks are shown as a gap rather than a false 0 km long run; baseline progression remains visible for context.':'',aria:'Long-run progression',empty:'No planned or completed long-run data yet.'});
+  const chart=longRunChartModel(),summary=$('longRunSummary');
+  if(summary)summary.innerHTML=longRunSummaryHtml(chart.status);
+  progressSvgIntoMount('longRunChartMount',chart.series,{nonNegative:true,includeZero:true,labels:chart.labels,bands:chart.bands,notice:chart.notice,aria:'Requested peak, planned long runs and longest completed runs',empty:'No planned or completed long-run data yet.'});
  }catch(err){recordDiagnostic('Progress long-run chart',err)}
  try{
   const target=Number(state.setup.targetTime),daily=raceReadinessDailySeries(),all=[...daily.current,...daily.expected,target].filter(Number.isFinite),raceScale=tightTimeChartBounds(all),showDailyPoints=daily.dates.length<=45;
@@ -13041,7 +13088,7 @@ function applySettingsDraft(candidate,days){
    buildPlan();state.weekView=currentWeek();
    if(trainingChanged||shoeContextChanged)invalidateShoeDerivedPlanningCaches();
    save();closeDialog();renderAll();
-   toast('Settings saved. Future workouts were rebuilt; Undo is available in Settings.');
+   const peakStatus=longRunPlanStatus();toast(peakStatus.hasGap?`Settings saved. Requested ${peakStatus.requested.toFixed(1)} km; planned peak ${peakStatus.planned.toFixed(1)} km. Progress explains the limiting settings.`:'Settings saved. Future workouts were rebuilt; Undo is available in Settings.',peakStatus.hasGap,8000);
   })
  }
  if(shoeContextChanged)invalidateShoeDerivedPlanningCaches()

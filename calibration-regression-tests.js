@@ -101,6 +101,7 @@ function fixture(overrides = {}) {
     function invalidateShoeDerivedPlanningCaches() {}
     function closeDialog() {}
     function renderAll() {}
+    function longRunPlanStatus() { return {hasGap:false}; } // Planner behavior is covered in daily-coaching-regression-tests.js.
     function toast(message, bad) { events.push(['toast', message, Boolean(bad)]); }
     function initialProgrammePrediction() { return 15300; }
     ${calibrationSource}
